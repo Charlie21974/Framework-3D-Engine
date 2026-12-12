@@ -8,7 +8,7 @@ Use **Graphics** to apply a quality preset or adjust individual settings. High i
 | Medium | 4× MSAA | 3 × 2048² | 60 m | PCF / 12 | Half / 2 × 4 | Off | 5 |
 | High | 4× MSAA + FXAA | 4 × 2048² | 80 m | PCSS / 16 | Half / 3 × 6 | 12 | 6 |
 | Ultra | 4× MSAA + FXAA | 4 × 3072² | 120 m | PCSS / 24 | Full / 3 × 8 | 16 | 7 |
-| Cinematic | 4× MSAA + FXAA | 4 × 4096² | 160 m | PCSS / 32 | Full / 4 × 12 | 24 | 8 |
+| Cinematic | 4× MSAA + FXAA | 4 × 4096² | 160 m | PCSS / 32 | Half / 4 × 12 | 24 | 8 |
 
 Sun shadows split the view into cascades. PCF filters the depth comparisons over a fixed world-space radius. PCSS searches for blockers first so shadows soften farther from the caster. Screen-space ambient occlusion (AO) uses depth to shade nearby surfaces. Contact shadows add short-range screen-space shadow detail. The first two cascades redraw every frame. Farther cascades alternate frames and keep the matrix they were drawn with, so distant moving shadows can trail by one frame.
 

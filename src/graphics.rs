@@ -187,7 +187,7 @@ impl Settings {
             Quality::Medium => (AmbientOcclusion::Half, 2, 4, false, 8, 5),
             Quality::High => (AmbientOcclusion::Half, 3, 6, true, 12, 6),
             Quality::Ultra => (AmbientOcclusion::Full, 3, 8, true, 16, 7),
-            Quality::Cinematic => (AmbientOcclusion::Full, 4, 12, true, 24, 8),
+            Quality::Cinematic => (AmbientOcclusion::Half, 4, 12, true, 24, 8),
         };
         *self = Self {
             quality,
@@ -381,7 +381,8 @@ mod tests {
         assert_eq!(low.ao, AmbientOcclusion::Off);
         assert!(!low.contact_shadows && low.bloom_mips == 0);
         assert!(low.shadow_cascades < tiers[4].shadow_cascades);
-        assert_eq!(tiers[4].ao, AmbientOcclusion::Full);
+        // Cinematic traces the most AO samples at half resolution; it matched full resolution in captures.
+        assert_eq!(tiers[4].ao, AmbientOcclusion::Half);
     }
 
     #[test]
