@@ -14,6 +14,18 @@ const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 8192;
 const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 
+/// Texture maps of one surface, in the renderer's layout:
+///
+/// - `base_color`: sRGB color, alpha used for `alpha_cutoff` cutouts.
+/// - `normal`: tangent-space normal map, OpenGL convention (green = +V).
+/// - `metal_rough`: glTF packing, linear: G = roughness, B = metallic. The
+///   library also stores ambient occlusion in R, so the same image can serve
+///   as `occlusion` (which samples R).
+/// - `occlusion`: linear, R channel.
+///
+/// `height`, `emissive` and `opacity` are kept for completeness and future
+/// shader work; the current scene shader does not sample them (opacity is
+/// already merged into `base_color` alpha by the library and importer).
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SurfaceMaps {
@@ -24,6 +36,15 @@ pub struct SurfaceMaps {
     pub normal_scale: f32,
     pub occlusion_strength: f32,
     pub alpha_cutoff: Option<f32>,
+    /// Height or displacement map (linear, R). Not yet sampled by the shader.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<Arc<TextureImage>>,
+    /// Emission color (sRGB). Not yet sampled by the shader.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emissive: Option<Arc<TextureImage>>,
+    /// Opacity mask (linear, R). Not sampled directly; see `base_color` alpha.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<Arc<TextureImage>>,
 }
 
 impl Default for SurfaceMaps {
@@ -36,7 +57,63 @@ impl Default for SurfaceMaps {
             normal_scale: 1.0,
             occlusion_strength: 1.0,
             alpha_cutoff: None,
+            height: None,
+            emissive: None,
+            opacity: None,
         }
+    }
+}
+
+impl SurfaceMaps {
+    /// True when no texture is bound at all.
+    pub fn is_untextured(&self) -> bool {
+        self.textures().iter().all(|texture| texture.is_none())
+    }
+
+    fn textures(&self) -> [&Option<Arc<TextureImage>>; 7] {
+        [
+            &self.base_color,
+            &self.normal,
+            &self.metal_rough,
+            &self.occlusion,
+            &self.height,
+            &self.emissive,
+            &self.opacity,
+        ]
+    }
+
+    fn textures_mut(&mut self) -> [&mut Option<Arc<TextureImage>>; 7] {
+        [
+            &mut self.base_color,
+            &mut self.normal,
+            &mut self.metal_rough,
+            &mut self.occlusion,
+            &mut self.height,
+            &mut self.emissive,
+            &mut self.opacity,
+        ]
+    }
+
+    /// Downsize every map larger than `max_size` on its longer side. Maps
+    /// shared between slots (one `Arc`) stay shared after resizing.
+    pub fn limit_size(&mut self, max_size: u32) -> Result<()> {
+        let mut resized: Vec<(*const TextureImage, Arc<TextureImage>)> = Vec::new();
+        for slot in self.textures_mut() {
+            let Some(texture) = slot else {
+                continue;
+            };
+            let key = Arc::as_ptr(texture);
+            if let Some((_, done)) = resized.iter().find(|(pointer, _)| *pointer == key) {
+                *texture = Arc::clone(done);
+                continue;
+            }
+            if let Some(smaller) = texture.downsized(max_size)? {
+                let smaller = Arc::new(smaller);
+                resized.push((key, Arc::clone(&smaller)));
+                *texture = smaller;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -91,6 +168,41 @@ impl TextureImage {
 
     pub fn decode(&self) -> image::ImageResult<image::RgbaImage> {
         Ok(self.read_pixels()?.into_rgba8())
+    }
+
+    /// Encode pixels losslessly as PNG. Packed and derived maps use this, since
+    /// JPEG chroma subsampling would bleed channels into each other.
+    pub fn from_rgba(pixels: &image::RgbaImage) -> Result<Self> {
+        let mut png = Cursor::new(Vec::new());
+        // Opaque images are stored as RGB to keep files and scene documents small.
+        if pixels.pixels().all(|pixel| pixel.0[3] == 255) {
+            image::DynamicImage::ImageRgba8(pixels.clone())
+                .into_rgb8()
+                .write_to(&mut png, ImageFormat::Png)?;
+        } else {
+            pixels.write_to(&mut png, ImageFormat::Png)?;
+        }
+        Self::from_bytes(png.into_inner())
+    }
+
+    /// A copy whose longer side is at most `max_size`, or `None` if this one
+    /// already fits. The copy is always a PNG.
+    pub fn downsized(&self, max_size: u32) -> Result<Option<Self>> {
+        let max_size = max_size.max(1);
+        if self.width.max(self.height) <= max_size {
+            return Ok(None);
+        }
+        let scale = f64::from(max_size) / f64::from(self.width.max(self.height));
+        let width = ((f64::from(self.width) * scale).round() as u32).max(1);
+        let height = ((f64::from(self.height) * scale).round() as u32).max(1);
+        let pixels = self.decode()?;
+        let smaller = image::imageops::resize(
+            &pixels,
+            width,
+            height,
+            image::imageops::FilterType::Triangle,
+        );
+        Self::from_rgba(&smaller).map(Some)
     }
 
     fn read_pixels(&self) -> image::ImageResult<image::DynamicImage> {

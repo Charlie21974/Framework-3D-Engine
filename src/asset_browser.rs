@@ -6,7 +6,10 @@ use eframe::egui::{
 };
 use glam::{Vec2, Vec3};
 
-use crate::assets::Asset;
+use crate::{
+    assets::Asset,
+    library::{self, Kind, Query},
+};
 
 const PANEL: Color32 = Color32::from_rgb(23, 30, 28);
 const CARD: Color32 = Color32::from_rgb(29, 38, 35);
@@ -21,11 +24,16 @@ const TRIANGLE_BUDGET: usize = 250_000;
 #[derive(Default)]
 pub struct AssetBrowser {
     selected: Option<u32>,
+    library_tab: bool,
+    query: Query,
+    previews: HashMap<String, Option<TextureHandle>>,
+    pub request: Option<(String, String)>,
     thumbnails: HashMap<u32, TextureHandle>,
 }
 
 impl AssetBrowser {
     pub fn select(&mut self, id: u32) {
+        self.library_tab = false;
         self.selected = Some(id);
     }
 
@@ -37,7 +45,13 @@ impl AssetBrowser {
             self.selected = assets.first().map(|asset| asset.id);
         }
         egui::TopBottomPanel::bottom("asset_browser")
-            .exact_height(if assets.is_empty() { 76.0 } else { 154.0 })
+            .exact_height(if self.library_tab {
+                190.0
+            } else if assets.is_empty() {
+                76.0
+            } else {
+                154.0
+            })
             .frame(
                 Frame::new()
                     .fill(PANEL)
@@ -46,12 +60,17 @@ impl AssetBrowser {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Asset Browser").strong().size(14.0));
-                    if !assets.is_empty() {
+                    ui.selectable_value(&mut self.library_tab, false, "Project");
+                    ui.selectable_value(&mut self.library_tab, true, "Library");
+                    if !self.library_tab && !assets.is_empty() {
                         ui.label(RichText::new(model_count(assets.len())).color(MUTED));
                     }
                 });
                 ui.separator();
+                if self.library_tab {
+                    self.draw_library(ui);
+                    return None;
+                }
                 if assets.is_empty() {
                     ui.label(
                         RichText::new("Use Import Model to add OBJ, glTF, or GLB assets.")
@@ -114,6 +133,110 @@ impl AssetBrowser {
                 placement
             })
             .inner
+    }
+
+    fn draw_library(&mut self, ui: &mut Ui) {
+        let lib = match library::installed_status() {
+            Ok(lib) => lib,
+            Err(error) => {
+                ui.label(error);
+                return;
+            }
+        };
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.query.text)
+                    .desired_width(165.0)
+                    .hint_text("Search name, tag, author"),
+            );
+            let previous = self.query.kind;
+            ui.selectable_value(&mut self.query.kind, None, "All");
+            for kind in Kind::ALL {
+                ui.selectable_value(&mut self.query.kind, Some(kind), kind.label());
+            }
+            if previous != self.query.kind {
+                self.query.category = None;
+            }
+            egui::ComboBox::from_id_salt("library_category")
+                .selected_text(self.query.category.as_deref().unwrap_or("All categories"))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.query.category, None, "All categories");
+                    for (category, count) in lib.categories(self.query.kind) {
+                        let label = format!("{category} ({count})");
+                        ui.selectable_value(&mut self.query.category, Some(category), label);
+                    }
+                });
+        });
+        let entries = lib.search(&self.query);
+        if entries.is_empty() {
+            ui.label("No matching assets. Try another category or search.");
+            return;
+        }
+        egui::ScrollArea::horizontal()
+            .id_salt("library_cards")
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    for entry in entries {
+                        ui.allocate_ui_with_layout(
+                            vec2(133.0, 110.0),
+                            Layout::top_down(Align::Center),
+                            |ui| {
+                                if !ui.is_rect_visible(ui.max_rect()) {
+                                    return;
+                                }
+                                let texture =
+                                    self.previews.entry(entry.id.clone()).or_insert_with(|| {
+                                        let pixels = image::open(lib.preview_path(entry)?)
+                                            .ok()?
+                                            .into_rgba8();
+                                        let size =
+                                            [pixels.width() as usize, pixels.height() as usize];
+                                        Some(ui.ctx().load_texture(
+                                            &entry.id,
+                                            egui::ColorImage::from_rgba_unmultiplied(size, &pixels),
+                                            egui::TextureOptions::LINEAR,
+                                        ))
+                                    });
+                                if let Some(texture) = texture {
+                                    ui.image((texture.id(), vec2(60.0, 60.0)));
+                                } else {
+                                    ui.allocate_space(vec2(60.0, 60.0));
+                                }
+                                ui.add(
+                                    egui::Label::new(RichText::new(&entry.name).strong())
+                                        .truncate(),
+                                )
+                                .on_hover_text(format!(
+                                    "{}\n{} · {}\n{} · {}",
+                                    entry.name,
+                                    entry.category,
+                                    entry.provider,
+                                    entry.authors.join(", "),
+                                    entry.license
+                                ));
+                                let action = match entry.kind {
+                                    Kind::Model => "Place",
+                                    Kind::Material => "Apply to selection",
+                                    Kind::Hdri => "Use as sky",
+                                };
+                                let wanted = if entry.kind == Kind::Hdri {
+                                    library::DEFAULT_HDRI_RESOLUTION
+                                } else {
+                                    library::DEFAULT_RESOLUTION
+                                };
+                                if let Some(tier) = lib.choose_resolution(entry, wanted)
+                                    && ui
+                                        .button(action)
+                                        .on_hover_text(format!("{} · {tier}", entry.name))
+                                        .clicked()
+                                {
+                                    self.request = Some((entry.id.clone(), tier.to_owned()));
+                                }
+                            },
+                        );
+                    }
+                });
+            });
     }
 
     fn card(&mut self, ui: &mut Ui, asset: &Asset, thumbnail_budget: &mut usize) -> bool {
@@ -354,6 +477,66 @@ mod tests {
             .filter(|&&pixel| pixel != BACKGROUND)
             .count();
         assert!(covered > 200 && covered < THUMBNAIL[0] * THUMBNAIL[1]);
+    }
+
+    #[test]
+    fn library_actions_request_matching_entries() {
+        let lib = library::installed_status().unwrap();
+        for (kind, label, tier) in [
+            (Kind::Material, "Apply to selection", "1k"),
+            (Kind::Model, "Place", "1k"),
+            (Kind::Hdri, "Use as sky", "2k"),
+        ] {
+            let ctx = Context::default();
+            let mut browser = AssetBrowser {
+                library_tab: true,
+                ..Default::default()
+            };
+            browser.query.kind = Some(kind);
+            let mut frame = |events| {
+                ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(900.0, 620.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        browser.draw(ctx, &[]);
+                    },
+                )
+            };
+            frame(vec![]);
+            let output = frame(vec![]);
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| {
+                    if let egui::Shape::Text(text) = &s.shape
+                        && text.galley.text() == label
+                    {
+                        let center = s.shape.visual_bounding_rect().center();
+                        return s.clip_rect.contains(center).then_some(center);
+                    }
+                    None
+                })
+                .unwrap_or_else(|| panic!("Missing button {label}"));
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+            frame(vec![click(false)]);
+            let (id, resolution) = browser
+                .request
+                .unwrap_or_else(|| panic!("No request for {label} at {pos:?}"));
+            assert_eq!(lib.entry(&id).unwrap().kind, kind);
+            assert_eq!(resolution, tier);
+        }
     }
 
     #[test]

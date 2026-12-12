@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     error::Error,
     fs::File,
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     assets::Asset,
     geometry::{Mesh, MeshKind},
+    library::{self, Library, LoadOptions},
     scene::{Material, Scene},
 };
 
@@ -26,21 +28,98 @@ struct SceneFile<S, A> {
 }
 
 pub fn load(path: &Path) -> Result<(Scene, Vec<Asset>)> {
+    load_with(path, || {
+        crate::library::installed_status().map_err(|error| invalid(error.to_owned()))
+    })
+}
+
+/// Load a scene, reloading library-sourced assets through `library` (only
+/// called when the scene references the Framework Asset Library).
+pub fn load_with<'a>(
+    path: &Path,
+    library: impl FnOnce() -> Result<&'a Library>,
+) -> Result<(Scene, Vec<Asset>)> {
     let file = BufReader::new(File::open(path)?);
-    let document: SceneFile<Scene, Vec<Asset>> = serde_json::from_reader(file)?;
+    let mut document: SceneFile<Scene, Vec<Asset>> = serde_json::from_reader(file)?;
     if document.version != FORMAT_VERSION {
         return Err(invalid(format!(
             "Unsupported Framework 3D Engine scene version {} (expected {FORMAT_VERSION})",
             document.version
         )));
     }
+    if document.scene.hdri.is_some() || document.assets.iter().any(|asset| asset.source.is_some()) {
+        let library = library()?;
+        resolve_library_assets(library, &mut document.assets)?;
+        if let Some(sky) = &document.scene.hdri {
+            let path = library.hdri_path(&sky.id, &sky.resolution)?;
+            if sky.mesh.is_some() || !path.is_file() {
+                return Err(invalid(format!(
+                    "Missing or invalid library environment {}",
+                    sky.id
+                )));
+            }
+        }
+    }
 
     validate(&document.scene, &document.assets)?;
     Ok((document.scene, document.assets))
 }
 
+/// Fill in the parts of library-sourced assets: models first, then material
+/// variants (whose meshes may come from those models).
+fn resolve_library_assets(library: &Library, assets: &mut [Asset]) -> Result<()> {
+    for pass in [false, true] {
+        for index in 0..assets.len() {
+            let Some(source) = assets[index].source.clone() else {
+                continue;
+            };
+            if source.mesh.is_some() != pass {
+                continue;
+            }
+            let id = assets[index].id;
+            let options = LoadOptions::at(&source.resolution);
+            let missing = |error: Box<dyn Error + Send + Sync>| {
+                invalid(format!(
+                    "Asset {id} uses Framework Asset Library asset '{}', which could not be loaded: {error}",
+                    source.id
+                ))
+            };
+            let loaded = match source.mesh {
+                None => library.load_model(&source.id, &options, id),
+                Some(mesh_source) => {
+                    let (mesh, name) = library::resolve_mesh(mesh_source, assets)?;
+                    library.material_variant(&source.id, &options, (mesh_source, mesh), id, &name)
+                }
+            }
+            .map_err(missing)?;
+            let asset = &mut assets[index];
+            asset.parts = loaded.parts;
+            if asset.name.trim().is_empty() {
+                asset.name = loaded.name;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Library-sourced assets are saved as references without their parts.
+fn saved_form(asset: &Asset) -> Cow<'_, Asset> {
+    if asset.source.is_some() {
+        Cow::Owned(Asset {
+            id: asset.id,
+            name: asset.name.clone(),
+            format: asset.format.clone(),
+            parts: Vec::new(),
+            source: asset.source.clone(),
+        })
+    } else {
+        Cow::Borrowed(asset)
+    }
+}
+
 pub fn save(path: &Path, scene: &Scene, assets: &[Asset]) -> Result<()> {
     validate(scene, assets)?;
+    let assets: Vec<Cow<'_, Asset>> = assets.iter().map(saved_form).collect();
     let directory = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -294,6 +373,7 @@ mod tests {
                     ..SurfaceMaps::default()
                 },
             }],
+            source: None,
         };
         save(&path, &scene, &[asset])?;
 
@@ -316,6 +396,214 @@ mod tests {
             [90, 150, 70, 255]
         );
         Ok(())
+    }
+
+    /// A tiny on-disk library with one material and one (OBJ) model.
+    fn test_library(root: &Path) -> Result<Library> {
+        fs::create_dir_all(root.join("materials/tile"))?;
+        fs::create_dir_all(root.join("models/crate"))?;
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([30, 90, 160, 255]))
+            .save(root.join("materials/tile/tile_diff_1k.png"))?;
+        fs::write(
+            root.join("models/crate/crate.obj"),
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nf 1/1 2/2 3/3\n",
+        )?;
+        let manifest = serde_json::json!({
+            "format": library::MANIFEST_FORMAT,
+            "version": library::MANIFEST_VERSION,
+            "assets": [
+                { "id": "tile", "name": "Tile", "kind": "material", "category": "Test",
+                  "license": "CC0-1.0", "source_url": "https://example.invalid/tile",
+                  "files": { "1k": { "maps": { "albedo": "materials/tile/tile_diff_1k.png" } } } },
+                { "id": "crate", "name": "Crate", "kind": "model", "category": "Test",
+                  "license": "CC0-1.0", "source_url": "https://example.invalid/crate",
+                  "files": { "1k": { "model": "models/crate/crate.obj" } } },
+            ],
+        });
+        fs::write(root.join(library::MANIFEST_FILE), manifest.to_string())?;
+        Library::open(root)
+    }
+
+    #[test]
+    fn saves_library_assets_as_references_and_reloads_them() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let library = test_library(&directory.path().join("library"))?;
+        let options = LoadOptions::default();
+        let model = library.load_model("crate", &options, 1)?;
+        let (source, mesh, name) = library::variant_mesh(MeshKind::Sphere, &[])?;
+        let sphere = library.material_variant("tile", &options, (source, mesh), 2, &name)?;
+        let (source, mesh, name) = library::variant_mesh(
+            MeshKind::Imported { asset: 1, part: 0 },
+            std::slice::from_ref(&model),
+        )?;
+        let crate_tile = library.material_variant("tile", &options, (source, mesh), 3, &name)?;
+        let mut scene = Scene::empty();
+        for asset in [&model, &sphere, &crate_tile] {
+            scene.place_model(asset).ok_or("no ids")?;
+        }
+        let mut history = crate::history::History::default();
+        history.record(
+            "Place library assets",
+            None,
+            Scene::empty(),
+            std::time::Instant::now(),
+        );
+        let placed = scene.entities.clone();
+        history.undo(&mut scene).unwrap();
+        assert!(scene.entities.is_empty());
+        history.redo(&mut scene).unwrap();
+        assert_eq!(scene.entities, placed);
+        let path = directory.path().join("library.fw3d");
+        save(&path, &scene, &[model, sphere, crate_tile])?;
+
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("\"source\":{\"id\":\"crate\",\"resolution\":\"1k\"}"));
+        assert!(
+            !text.contains("\"vertices\""),
+            "library meshes are not embedded"
+        );
+        assert!(!text.contains("iVBOR"), "library textures are not embedded");
+
+        let (loaded, assets) = load_with(&path, || Ok(&library))?;
+        assert_eq!(loaded.entities.len(), scene.entities.len());
+        assert_eq!(assets.len(), 3);
+        assert!(assets.iter().all(|asset| !asset.parts.is_empty()));
+        assert!(Arc::ptr_eq(
+            &assets[2].parts[0].mesh,
+            &assets[0].parts[0].mesh
+        ));
+        let color = assets[1].parts[0].maps.base_color.as_ref().unwrap();
+        assert_eq!(color.decode()?.get_pixel(0, 0).0, [30, 90, 160, 255]);
+        assert_eq!(assets[1].name, "Tile on Sphere");
+
+        // A second save of the reloaded scene is identical.
+        let again = directory.path().join("again.fw3d");
+        save(&again, &loaded, &assets)?;
+        assert_eq!(fs::read_to_string(&again)?, text);
+
+        // Without the library, or with the asset gone, loading explains why.
+        let error = load_with(&path, || Err(invalid("library not installed")))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("library not installed"));
+        fs::remove_file(directory.path().join("library/models/crate/crate.obj"))?;
+        let other = tempfile::tempdir()?;
+        fs::create_dir_all(other.path().join("materials/tile"))?;
+        let reduced = serde_json::json!({
+            "format": library::MANIFEST_FORMAT, "version": library::MANIFEST_VERSION,
+            "assets": [],
+        });
+        fs::write(
+            other.path().join(library::MANIFEST_FILE),
+            reduced.to_string(),
+        )?;
+        let empty = Library::open(other.path())?;
+        let error = load_with(&path, || Ok(&empty)).err().unwrap().to_string();
+        assert!(error.contains("'crate'"), "{error}");
+        Ok(())
+    }
+
+    /// Dev-only: writes `shots/library_demo.fw3d` from the installed library
+    /// (a material sphere row and a row of models) for `--scene ... --capture`.
+    /// Run with `cargo test --locked write_library_demo_scene -- --ignored`.
+    #[test]
+    #[ignore = "writes a capture scene; needs assets/library"]
+    fn write_library_demo_scene() -> Result<()> {
+        use crate::scene::{Entity, Transform};
+        use glam::Vec3;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let library = Library::open(&root.join("assets/library"))?;
+        let options = LoadOptions::default();
+        let mut scene = Scene::empty();
+        scene.name = "Framework Asset Library demo".into();
+        scene.hdri = Some(library::LibrarySource {
+            id: "noon_grass".into(),
+            resolution: "2k".into(),
+            mesh: None,
+        });
+        scene.atmosphere.environment = true;
+        let mut assets: Vec<Asset> = Vec::new();
+        let mut next_entity = 1;
+        let mut add = |scene: &mut Scene, entity: Entity| {
+            scene.entities.push(Entity {
+                id: next_entity,
+                ..entity
+            });
+            next_entity += 1;
+        };
+        add(
+            &mut scene,
+            Entity {
+                name: "Ground".into(),
+                transform: Transform {
+                    position: Vec3::new(0.0, -0.05, -1.0),
+                    scale: Vec3::new(14.0, 0.1, 8.0),
+                    ..Transform::default()
+                },
+                mesh: Some(MeshKind::Cube),
+                ..Entity::default()
+            },
+        );
+        let materials = [
+            "red_brick_03",
+            "rock_face_03",
+            "wood_floor",
+            "Metal049A",
+            "PavingStones138",
+            "forest_ground_04",
+            "snow_02",
+            "bark_brown_02",
+        ];
+        for (index, id) in materials.iter().enumerate() {
+            let asset_id = assets.len() as u32 + 1;
+            let (source, mesh, name) = library::variant_mesh(MeshKind::Sphere, &assets)?;
+            let variant =
+                library.material_variant(id, &options, (source, mesh), asset_id, &name)?;
+            add(
+                &mut scene,
+                Entity {
+                    name: variant.name.clone(),
+                    transform: Transform {
+                        position: Vec3::new(index as f32 * 1.2 - 4.2, 0.5, 0.6),
+                        ..Transform::default()
+                    },
+                    mesh: Some(MeshKind::Imported {
+                        asset: asset_id,
+                        part: 0,
+                    }),
+                    material: variant.parts[0].material,
+                    ..Entity::default()
+                },
+            );
+            assets.push(variant);
+        }
+        let models = [
+            ("Barrel_01", -4.0),
+            ("fire_hydrant", -2.4),
+            ("painted_wooden_bench", 0.0),
+            ("fern_02", 2.4),
+            ("boulder_01", 4.2),
+        ];
+        let entities_before = scene.entities.len();
+
+        for (id, x) in models {
+            let asset_id = assets.len() as u32 + 1;
+            let model = library.load_model(id, &options, asset_id)?;
+            let root = scene.place_model(&model).ok_or("out of entity ids")?;
+            let entity = scene
+                .entities
+                .iter_mut()
+                .find(|entity| entity.id == root)
+                .ok_or("placed root missing")?;
+            entity.transform.position = Vec3::new(x, 0.0, -2.0);
+            assets.push(model);
+        }
+        assert!(scene.entities.len() > entities_before);
+        let directory = root.join("shots");
+        fs::create_dir_all(&directory)?;
+        save(&directory.join("library_demo.fw3d"), &scene, &assets)
     }
 
     #[test]

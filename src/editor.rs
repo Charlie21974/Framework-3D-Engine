@@ -964,7 +964,7 @@ fn inspect_atmosphere(ui: &mut Ui, atmosphere: &mut Atmosphere, has_environment:
             );
             slider_field(ui, "Sky Haze", &mut atmosphere.haze, 1.0..=8.0, "");
             if has_environment {
-                ui.checkbox(&mut atmosphere.environment, "Forest HDR panorama");
+                ui.checkbox(&mut atmosphere.environment, "HDR panorama");
                 if atmosphere.environment {
                     slider_field(
                         ui,
