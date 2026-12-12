@@ -31,8 +31,11 @@ mod shadow;
 mod showcase;
 mod storage;
 mod surface;
+mod terrain;
 mod ui;
+mod vegetation;
 mod visibility;
+mod wind;
 
 use std::{
     path::{Path, PathBuf},
@@ -60,6 +63,10 @@ use crate::{
     runtime::{Input, Runtime, World},
     scene::{Material, Scene, Transform},
     ui::{console::Severity, content::ContentBrowser, workspace::Preset},
+    vegetation::{
+        Interactor, VegetationFrame, VegetationSettings,
+        tool::{TerrainSync, TerrainTool},
+    },
 };
 
 /// Window-capture options handled here so `launch.rs` stays untouched.
@@ -105,6 +112,15 @@ struct FrameworkEngine {
     frames: FrameHistory,
     benchmark: Option<Benchmark>,
     benchmark_orbit: bool,
+    terrain_tool: TerrainTool,
+    terrain_sync: TerrainSync,
+    stroke: Option<&'static str>,
+    terrain_visible: bool,
+    grass_tier: Option<u8>,
+    no_grass: bool,
+    debug_interactor: Option<[f32; 3]>,
+    feed: vegetation::PhysicsFeed,
+    vegetation_time: f32,
     project: Project,
     browser: ContentBrowser,
     gizmo: Gizmo,
@@ -166,10 +182,24 @@ impl FrameworkEngine {
             focus_distance: camera.focus_distance(),
             scene: &scene,
             selected: None,
+            vegetation: VegetationFrame::disabled(),
             settings: launch.settings,
         });
         let animation = animation::system::Animation::default();
+        let skinned = animation.output();
+        let feed = vegetation::PhysicsFeed::default();
+        let mut runtime = runtime_with_animation(&audio, &script_root, animation);
+        runtime.register(Box::new(feed.clone()));
         let mut app = Self {
+            feed,
+            terrain_tool: TerrainTool::default(),
+            terrain_sync: TerrainSync::default(),
+            stroke: None,
+            terrain_visible: false,
+            grass_tier: launch.grass_tier,
+            no_grass: launch.no_grass,
+            debug_interactor: launch.grass_interactor,
+            vegetation_time: 0.0,
             editor: Editor::new(
                 &cc.egui_ctx,
                 editor::Options {
@@ -186,7 +216,7 @@ impl FrameworkEngine {
             camera,
             home_camera: camera,
             selection: None,
-            skinned: animation.output(),
+            skinned,
             renderer,
             viewport,
             frames: FrameHistory::default(),
@@ -206,7 +236,7 @@ impl FrameworkEngine {
             captured_frames: 0,
             history: History::default(),
             baseline: Scene::empty(),
-            runtime: runtime_with_animation(&audio, &script_root, animation),
+            runtime,
             input: Input::default(),
             play_camera: None,
             last_tick: None,
@@ -280,6 +310,8 @@ impl FrameworkEngine {
     fn play_command(&mut self, command: PlayCommand) {
         match (command, self.runtime.state()) {
             (PlayCommand::Play, runtime::PlayState::Editing) => {
+                self.finish_stroke();
+                terrain::full_detail(&mut self.scene);
                 self.play_camera = Some(self.camera);
                 self.script_root
                     .set(scripting::project_root(self.project.path.as_deref()));
@@ -346,6 +378,11 @@ impl FrameworkEngine {
             .last_tick
             .replace(now)
             .map_or(0.0, |last| now.duration_since(last).as_secs_f32());
+        let dt = if self.capture.is_some() && self.scene.terrain.is_some() {
+            1.0 / 60.0
+        } else {
+            dt
+        };
         let world = World {
             scene: &mut self.scene,
             assets: &self.project.assets,
@@ -376,6 +413,7 @@ impl FrameworkEngine {
     /// in History as "AI: <tool>" by the tool layer.
     fn serve_ai(&mut self, egui_ctx: &egui::Context) {
         for call in self.ai.take_calls() {
+            let previous_count = self.project.assets.len();
             let renderer = &self.renderer;
             let mut capture = || renderer.read_display();
             let supports = |asset: &Asset| renderer.supports_asset(asset);
@@ -400,6 +438,15 @@ impl FrameworkEngine {
             };
             self.ai.serve(&mut context, call);
             let effects = std::mem::take(&mut context.effects);
+            if !effects
+                .iter()
+                .any(|e| matches!(e, ai::Effect::SceneReplaced))
+            {
+                for index in previous_count..self.project.assets.len() {
+                    self.register_asset(&self.project.assets[index].clone());
+                }
+                self.sync_terrain();
+            }
             for effect in effects {
                 match effect {
                     ai::Effect::SceneReplaced => {
@@ -602,6 +649,9 @@ impl FrameworkEngine {
         }
         self.project = Project::with_document(path, assets);
         self.scene = scene;
+        self.terrain_sync.reset(&self.scene);
+        self.terrain_tool = TerrainTool::default();
+        self.stroke = None;
         self.editor.reset_scene();
         self.browser.reset_project();
         self.gizmo = Gizmo::default();
@@ -615,6 +665,60 @@ impl FrameworkEngine {
         self.selection = None;
         self.history.clear();
         self.baseline = self.scene.clone();
+    }
+
+    /// Rebuilds terrain chunk meshes changed by sculpting, undo or redo.
+    fn sync_terrain(&mut self) {
+        for (asset, part) in self
+            .terrain_sync
+            .update(&self.scene, &mut self.project.assets)
+        {
+            let Some(entry) = self
+                .project
+                .assets
+                .iter()
+                .find(|item| item.id == asset)
+                .and_then(|item| item.parts.get(part as usize))
+            else {
+                continue;
+            };
+            let kind = MeshKind::Imported { asset, part };
+            self.renderer.register_mesh(kind, &entry.mesh, &entry.maps);
+            if let Some(slot) = self.geometry.meshes.iter_mut().find(|(k, _)| *k == kind) {
+                slot.1 = Arc::clone(&entry.mesh);
+            }
+        }
+    }
+
+    fn apply_terrain_request(&mut self) {
+        let before = self.project.assets.len();
+        let Some(result) = self
+            .terrain_tool
+            .apply_request(&mut self.scene, &mut self.project.assets)
+        else {
+            return;
+        };
+        match result {
+            Ok(label) => {
+                let added: Vec<Asset> = self.project.assets[before..].to_vec();
+                for asset in &added {
+                    self.register_asset(asset);
+                }
+                if !added.is_empty() {
+                    self.terrain_sync.reset(&self.scene);
+                }
+                self.project.notice = Some((label.clone(), false));
+                self.commit(label, None);
+            }
+            Err(error) => self.project.error(error),
+        }
+    }
+
+    fn finish_stroke(&mut self) {
+        self.terrain_tool.end_stroke();
+        if let Some(label) = self.stroke.take() {
+            self.commit(label, None);
+        }
     }
 
     /// Record the edit that turned `baseline` into the current scene as one undo step.
@@ -980,7 +1084,7 @@ impl FrameworkEngine {
             }
         }
         // Gameplay owns the keyboard while playing.
-        if has_keyboard && !self.runtime.is_running() {
+        if has_keyboard && !self.runtime.is_running() && self.stroke.is_none() {
             ctx.input(|input| {
                 if input.modifiers.is_none() {
                     for (key, mode) in [
@@ -1015,13 +1119,21 @@ impl FrameworkEngine {
                 .map(|entity| entity.transform)
         };
         let before = transform(&self.scene, self.selection);
-        let consumed = self.gizmo.interact(
-            response,
-            &self.camera,
-            &mut self.scene,
-            self.selection,
-            self.gizmo_mode,
-        );
+        let brush = self.terrain_visible
+            && self.terrain_tool.enabled
+            && self.scene.terrain.is_some()
+            && !self.runtime.is_running();
+        if brush {
+            self.gizmo.cancel();
+        }
+        let consumed = !brush
+            && self.gizmo.interact(
+                response,
+                &self.camera,
+                &mut self.scene,
+                self.selection,
+                self.gizmo_mode,
+            );
         if before != transform(&self.scene, self.selection) {
             let verb = match self.gizmo_mode {
                 Mode::Translate => "Move",
@@ -1053,6 +1165,40 @@ impl FrameworkEngine {
             let scroll = ctx.input(|input| input.smooth_scroll_delta.y);
             self.camera.zoom(scroll);
         }
+        if brush {
+            let tap = response.clicked_by(PointerButton::Primary)
+                && ctx.input(|i| i.pointer.button_pressed(PointerButton::Primary));
+            if !ctx.will_discard()
+                && (tap
+                    || response.is_pointer_button_down_on()
+                        && ctx.input(|i| i.pointer.primary_down()))
+                && ctx.input(|i| !i.pointer.secondary_down() && !i.pointer.middle_down())
+                && let Some(pointer) = response
+                    .interact_pointer_pos()
+                    .filter(|p| response.rect.contains(*p))
+            {
+                let local = (pointer - response.rect.min) / response.rect.size();
+                let (origin, direction) = self.camera.ray(Vec2::new(local.x, local.y), aspect);
+                if self.terrain_tool.stroke(
+                    &mut self.scene,
+                    origin,
+                    direction,
+                    ctx.input(|i| i.stable_dt),
+                ) {
+                    self.stroke = Some(
+                        if self.terrain_tool.mode == vegetation::tool::ToolMode::Paint {
+                            "Paint terrain"
+                        } else {
+                            "Sculpt terrain"
+                        },
+                    );
+                    if tap {
+                        self.finish_stroke();
+                    }
+                }
+            }
+            return;
+        }
         if response.clicked_by(PointerButton::Primary)
             && let Some(pointer) = response.interact_pointer_pos()
         {
@@ -1066,8 +1212,16 @@ impl FrameworkEngine {
 impl eframe::App for FrameworkEngine {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let now = Instant::now();
+        if ctx.input(|i| {
+            !i.pointer.primary_down() || i.pointer.button_released(PointerButton::Primary)
+        }) {
+            self.finish_stroke();
+        }
+        self.terrain_visible = false;
         self.receive_import();
-        self.serve_ai(ctx);
+        if self.stroke.is_none() {
+            self.serve_ai(ctx);
+        }
         let metrics = self.frames.metrics(
             self.renderer.adapter_name(),
             self.renderer.stats(),
@@ -1095,6 +1249,21 @@ impl eframe::App for FrameworkEngine {
                 geometry: &self.geometry,
                 gpu_sample: self.renderer.gpu_sample(),
                 extensions: vec![
+                    ui::Extension::new("terrain", "Terrain", |ui, scene, _| {
+                        self.terrain_visible = true;
+                        self.terrain_tool.observe(scene);
+                        vegetation::tool::terrain_ui(ui, &mut self.terrain_tool);
+                        let changed = wind::wind_ui(ui, &mut scene.wind)
+                            | vegetation::scene_vegetation_ui(ui, scene);
+                        if scene.terrain.is_some() {
+                            let stats = self.renderer.vegetation_stats();
+                            ui.label(format!(
+                                "{} blades · {} plants · {} draws",
+                                stats.blades, stats.plants, stats.draws
+                            ));
+                        }
+                        changed
+                    }),
                     ui::Extension::new("sky", "Sky", |ui, scene, _| {
                         atmosphere::sky_ui(ui, &mut scene.sky)
                     }),
@@ -1116,6 +1285,11 @@ impl eframe::App for FrameworkEngine {
                 ],
             },
         );
+        if !self.runtime.is_running() {
+            self.apply_terrain_request();
+        } else {
+            self.terrain_tool.request = None;
+        }
         if let Some(command) = viewport.play {
             self.play_command(command);
         }
@@ -1166,6 +1340,7 @@ impl eframe::App for FrameworkEngine {
             if self.benchmark.is_none() && self.capture.is_none() && !modal_open {
                 self.navigate(ctx, &viewport, aspect);
             }
+            self.sync_terrain();
             self.tick(ctx, now);
             if ctx.will_discard() {
                 return;
@@ -1213,7 +1388,47 @@ impl eframe::App for FrameworkEngine {
                 self.baseline.sky.time_of_day = self.scene.sky.time_of_day;
             }
             self.renderer.set_physical_sky(self.scene.sky.enabled);
+            if self.graphics.lod {
+                terrain::update_lods(&mut self.scene, self.camera.eye());
+            } else {
+                terrain::full_detail(&mut self.scene);
+            }
+            let delta = if self.capture.is_some() {
+                1.0 / 60.0
+            } else {
+                interval.map_or(0.0, |t| t.as_secs_f32()).min(0.25)
+            };
+            self.vegetation_time += delta;
+            let mut settings = VegetationSettings::for_tier(
+                self.grass_tier
+                    .unwrap_or_else(|| self.graphics.quality.vegetation_tier()),
+            );
+            settings.enabled = !self.no_grass;
+            let mut interactors = self.feed.0.borrow().clone();
+            if interactors.len() > vegetation::MAX_INTERACTORS {
+                let focus = self.camera.target();
+                interactors.sort_by(|a, b| {
+                    a.start
+                        .distance_squared(focus)
+                        .total_cmp(&b.start.distance_squared(focus))
+                });
+            }
+            if let (Some([x, z, radius]), Some(terrain)) =
+                (self.debug_interactor, &self.scene.terrain)
+            {
+                interactors.push(Interactor::sphere(
+                    Vec3::new(x, terrain.height(x, z), z),
+                    radius,
+                ));
+            }
             self.renderer.render(View {
+                vegetation: VegetationFrame {
+                    settings,
+                    time: self.vegetation_time,
+                    delta,
+                    focus: self.camera.target(),
+                    interactors: &interactors,
+                },
                 size: render_size(size, scale),
                 native_size: size,
                 view_projection: self.camera.view_projection(aspect),

@@ -1,0 +1,874 @@
+//! GPU side of vegetation: per-tile culling, the interaction field compute pass and the grass
+//! and scatter draws. Draws inside the renderer's HDR forward pass, after opaque meshes and
+//! before the sky, with its own pipelines (Rgba16Float, Depth32Float LessEqual, depth write).
+
+use std::sync::Arc;
+
+use bytemuck::{Pod, Zeroable};
+use eframe::egui_wgpu::wgpu;
+use glam::{Mat4, Vec2, Vec3};
+
+use super::{
+    FieldWindow, GRASS_TILE, MAX_INTERACTORS, MAX_SCATTER, MAX_TILE_INSTANCES, SCATTER_TILE,
+    ScatterKind, VegetationFrame, keep, spring_omega,
+};
+use crate::{
+    geometry::MeshKind,
+    scene::Scene,
+    terrain::Terrain,
+    visibility::{Bounds, Frustum},
+    wind::WIND_WGSL,
+};
+
+const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const FIELD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const COMMON_WGSL: &str = include_str!("common.wgsl");
+
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct InteractorGpu {
+    start: [f32; 4],
+    end: [f32; 4],
+}
+
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct ScatterGpu {
+    tile: [f32; 4],
+    shape: [f32; 4],
+    color: [f32; 4],
+    lod: [f32; 4],
+}
+
+/// Mirrors `Vegetation` in `common.wgsl`.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct Uniform {
+    terrain: [f32; 4],
+    terrain_size: [f32; 4],
+    wind: [f32; 4],
+    wind_ext: [f32; 4],
+    grass_tile: [f32; 4],
+    grass_shape: [f32; 4],
+    grass_lod: [f32; 4],
+    grass_base: [f32; 4],
+    grass_tip: [f32; 4],
+    grass_dry: [f32; 4],
+    field: [f32; 4],
+    field_ext: [f32; 4],
+    counts: [f32; 4],
+    interactors: [InteractorGpu; MAX_INTERACTORS],
+    scatter: [ScatterGpu; MAX_SCATTER],
+}
+
+/// Counts from the last prepared frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VegetationStats {
+    /// Grass blade instances submitted (an upper bound; masks hide some on the GPU).
+    pub blades: u64,
+    /// Fern, flower and bush instances submitted.
+    pub plants: u64,
+    pub draws: u32,
+    /// Interaction field compute passes this frame.
+    pub field_passes: u32,
+}
+
+/// Inputs for [`VegetationRenderer::prepare`].
+pub struct VegetationView<'a> {
+    pub scene: &'a Scene,
+    pub view_projection: Mat4,
+    pub eye: Vec3,
+    pub frame: &'a VegetationFrame<'a>,
+}
+
+#[derive(Clone, Copy)]
+struct TileInfo {
+    min_y: f32,
+    max_y: f32,
+    mask: [u8; 4],
+}
+
+struct TileGrid {
+    origin: Vec2,
+    size: f32,
+    counts: [u32; 2],
+    tiles: Vec<TileInfo>,
+}
+
+impl TileGrid {
+    fn new(terrain: &Terrain, masks: &[[u8; 4]], size: f32) -> Self {
+        let field = &terrain.field;
+        let counts = [
+            (field.size.x / size).ceil().max(1.0) as u32,
+            (field.size.y / size).ceil().max(1.0) as u32,
+        ];
+        let mut tiles = Vec::with_capacity((counts[0] * counts[1]) as usize);
+        let spacing = field.spacing();
+        for z in 0..counts[1] {
+            for x in 0..counts[0] {
+                let min = Vec2::new(x as f32, z as f32) * size;
+                let low = (min / spacing).floor();
+                let high = ((min + size) / spacing).ceil();
+                let mut info = TileInfo {
+                    min_y: f32::INFINITY,
+                    max_y: f32::NEG_INFINITY,
+                    mask: [0; 4],
+                };
+                for row in low.y as u32..=(high.y as u32).min(field.resolution[1] - 1) {
+                    for column in low.x as u32..=(high.x as u32).min(field.resolution[0] - 1) {
+                        let index = field.index(column, row);
+                        info.min_y = info.min_y.min(field.heights[index]);
+                        info.max_y = info.max_y.max(field.heights[index]);
+                        for (max, value) in info.mask.iter_mut().zip(masks[index]) {
+                            *max = (*max).max(value);
+                        }
+                    }
+                }
+                tiles.push(info);
+            }
+        }
+        Self {
+            origin: field.origin,
+            size,
+            counts,
+            tiles,
+        }
+    }
+
+    fn rect(&self, tile: usize) -> (Vec2, Vec2) {
+        let x = tile as u32 % self.counts[0];
+        let z = tile as u32 / self.counts[0];
+        let min = self.origin + Vec2::new(x as f32, z as f32) * self.size;
+        (min, min + self.size)
+    }
+}
+
+struct TerrainGpu {
+    source: Arc<Terrain>,
+    heightmap: wgpu::TextureView,
+    mask: wgpu::TextureView,
+    grass: TileGrid,
+    scatter: TileGrid,
+}
+
+struct Field {
+    size: u32,
+    views: [wgpu::TextureView; 2],
+    /// Index of the texture holding the latest state.
+    current: usize,
+    window: Option<FieldWindow>,
+}
+
+struct Draw {
+    vertices: std::ops::Range<u32>,
+    instances: std::ops::Range<u32>,
+    scatter: bool,
+    distance: f32,
+}
+
+struct Pipelines {
+    grass: wgpu::RenderPipeline,
+    scatter: wgpu::RenderPipeline,
+}
+
+pub struct VegetationRenderer {
+    single_sample: Pipelines,
+    multisample: Option<Pipelines>,
+    field_pipeline: wgpu::ComputePipeline,
+    layout: wgpu::BindGroupLayout,
+    compute_layout: wgpu::BindGroupLayout,
+    uniform: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+    terrain: Option<TerrainGpu>,
+    field: Option<Field>,
+    group: Option<wgpu::BindGroup>,
+    draws: Vec<Draw>,
+    stats: VegetationStats,
+}
+
+impl VegetationRenderer {
+    /// `frame`, `shadow` and `environment` are the renderer's groups 0 to 2; vegetation binds
+    /// its own resources at group 3 so the forward pass's groups stay valid for the sky.
+    pub fn new(
+        device: &wgpu::Device,
+        frame: &wgpu::BindGroupLayout,
+        shadow: &wgpu::BindGroupLayout,
+        environment: &wgpu::BindGroupLayout,
+        msaa: bool,
+    ) -> Self {
+        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty,
+            count: None,
+        };
+        let texture = |filterable| wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let uniform_type = wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let both = wgpu::ShaderStages::VERTEX_FRAGMENT;
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Vegetation resources"),
+            entries: &[
+                entry(0, both, uniform_type),
+                entry(1, wgpu::ShaderStages::VERTEX, texture(false)),
+                entry(2, wgpu::ShaderStages::VERTEX, texture(true)),
+                entry(3, wgpu::ShaderStages::VERTEX, texture(true)),
+                entry(
+                    4,
+                    wgpu::ShaderStages::VERTEX,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+            ],
+        });
+        let compute = wgpu::ShaderStages::COMPUTE;
+        let compute_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Grass interaction field"),
+            entries: &[
+                entry(0, compute, uniform_type),
+                entry(1, compute, texture(false)),
+                entry(2, compute, texture(false)),
+                entry(
+                    3,
+                    compute,
+                    wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: FIELD_FORMAT,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                ),
+            ],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Vegetation grass and scatter"),
+            source: wgpu::ShaderSource::Wgsl(
+                format!("{WIND_WGSL}\n{COMMON_WGSL}\n{}", include_str!("grass.wgsl")).into(),
+            ),
+        });
+        let field_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Grass interaction field"),
+            source: wgpu::ShaderSource::Wgsl(
+                format!("{COMMON_WGSL}\n{}", include_str!("field.wgsl")).into(),
+            ),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Vegetation pipeline layout"),
+            bind_group_layouts: &[frame, shadow, environment, &layout],
+            push_constant_ranges: &[],
+        });
+        let compute_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Grass interaction field layout"),
+                bind_group_layouts: &[&compute_layout],
+                push_constant_ranges: &[],
+            });
+        let field_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Grass interaction field"),
+            layout: Some(&compute_pipeline_layout),
+            module: &field_shader,
+            entry_point: Some("field_cs"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        let pipelines = |samples| Pipelines {
+            grass: plant_pipeline(
+                device,
+                &shader,
+                &pipeline_layout,
+                "grass_vs",
+                wgpu::PrimitiveTopology::TriangleStrip,
+                samples,
+            ),
+            scatter: plant_pipeline(
+                device,
+                &shader,
+                &pipeline_layout,
+                "scatter_vs",
+                wgpu::PrimitiveTopology::TriangleList,
+                samples,
+            ),
+        };
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Vegetation uniforms"),
+            size: std::mem::size_of::<Uniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Vegetation masks"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Self {
+            single_sample: pipelines(1),
+            multisample: msaa.then(|| pipelines(4)),
+            field_pipeline,
+            layout,
+            compute_layout,
+            uniform,
+            sampler,
+            terrain: None,
+            field: None,
+            group: None,
+            draws: Vec::new(),
+            stats: VegetationStats::default(),
+        }
+    }
+
+    pub fn stats(&self) -> VegetationStats {
+        self.stats
+    }
+
+    /// Uploads changed terrain data, runs the interaction field and culls tiles.
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        stamps: &mut Option<crate::gpu_timer::FrameTimestamps<'_>>,
+        view: &VegetationView<'_>,
+    ) {
+        self.draws.clear();
+        self.stats = VegetationStats::default();
+        let settings = view.frame.settings;
+        let Some(terrain) = view.scene.terrain.as_ref() else {
+            self.terrain = None;
+            self.field = None;
+            self.group = None;
+            return;
+        };
+        let vegetation = &terrain.vegetation;
+        if !settings.enabled
+            || (vegetation.grass.is_none() && vegetation.scatter.is_empty())
+            || !terrain_visible(view.scene, terrain.asset)
+        {
+            return;
+        }
+        let limit = device.limits().max_texture_dimension_2d;
+        if terrain.field.resolution.iter().any(|&side| side > limit) {
+            return;
+        }
+        if self
+            .terrain
+            .as_ref()
+            .is_none_or(|gpu| !Arc::ptr_eq(&gpu.source, terrain))
+        {
+            if let Some(field) = &mut self.field {
+                field.window = None;
+            }
+            self.upload_terrain(device, queue, terrain);
+        }
+        let field_size = settings.field_size.clamp(1, 1024);
+        if self
+            .field
+            .as_ref()
+            .is_none_or(|field| field.size != field_size)
+        {
+            self.field = Some(create_field(device, field_size));
+            self.group = None;
+        }
+        let (Some(gpu), Some(field)) = (self.terrain.as_ref(), self.field.as_mut()) else {
+            return;
+        };
+
+        let window = FieldWindow::centered(
+            Vec2::new(view.frame.focus.x, view.frame.focus.z),
+            settings.field_extent,
+            field_size,
+        );
+        let offset = field
+            .window
+            .map_or([i32::MAX / 2; 2], |previous| window.scroll_from(&previous));
+        field.window = Some(window);
+        let interactive = settings.field_size > 0;
+
+        let mut uniform = Uniform::zeroed();
+        let spacing = terrain.field.spacing();
+        uniform.terrain = [
+            terrain.field.origin.x,
+            terrain.field.origin.y,
+            spacing.x,
+            spacing.y,
+        ];
+        uniform.terrain_size = [
+            terrain.field.resolution[0] as f32,
+            terrain.field.resolution[1] as f32,
+            terrain.field.size.x,
+            terrain.field.size.y,
+        ];
+        let [wind, mut wind_ext] = view.scene.wind.gpu();
+        wind_ext[1] = view.frame.time;
+        uniform.wind = wind;
+        uniform.wind_ext = wind_ext;
+        uniform.field = [
+            window.origin.x,
+            window.origin.y,
+            window.texel,
+            f32::from(interactive),
+        ];
+        uniform.field_ext = [
+            offset[0] as f32,
+            offset[1] as f32,
+            spring_omega(settings.recovery_half_life),
+            view.frame.delta.clamp(0.0, 0.25),
+        ];
+        let interactors =
+            &view.frame.interactors[..view.frame.interactors.len().min(MAX_INTERACTORS)];
+        uniform.counts = [interactors.len() as f32, field_size as f32, 0.0, 0.0];
+        for (slot, interactor) in uniform.interactors.iter_mut().zip(interactors) {
+            *slot = InteractorGpu {
+                start: interactor.start.extend(interactor.radius).to_array(),
+                end: interactor.end.extend(interactor.strength).to_array(),
+            };
+        }
+
+        let frustum = Frustum::from_matrix(view.view_projection);
+        let eye = view.eye;
+        if let Some(grass) = &vegetation.grass {
+            let area = GRASS_TILE * GRASS_TILE;
+            let per_tile = (grass.placement.density * settings.density * area)
+                .round()
+                .clamp(0.0, MAX_TILE_INSTANCES as f32);
+            uniform.grass_tile = [
+                gpu.grass.origin.x,
+                gpu.grass.origin.y,
+                GRASS_TILE,
+                gpu.grass.counts[0] as f32,
+            ];
+            uniform.grass_shape = [
+                grass.height[0],
+                grass.height[1],
+                grass.width,
+                grass.stiffness,
+            ];
+            uniform.grass_lod = [per_tile, settings.near, settings.grass_distance, grass.lean];
+            uniform.grass_base = extend(grass.base_color, grass.dry_amount);
+            uniform.grass_tip = extend(grass.tip_color, (grass.placement.seed % (1 << 24)) as f32);
+            uniform.grass_dry = extend(grass.dry_color, 0.0);
+            let reach = grass.height[1] * 1.1 + 0.1;
+            for (tile, info) in gpu.grass.tiles.iter().enumerate() {
+                if info.mask[0] == 0 || per_tile < 1.0 || tile >= 1 << 16 {
+                    continue;
+                }
+                let Some(distance) = tile_distance(&gpu.grass, tile, info, reach, eye, &frustum)
+                else {
+                    continue;
+                };
+                let count = (per_tile * keep(distance, settings.near, settings.grass_distance))
+                    .ceil()
+                    .min(per_tile) as u32;
+                if count == 0 {
+                    continue;
+                }
+                let segments = if distance < settings.near * 1.2 {
+                    settings.segments
+                } else if distance < settings.near * 3.0 {
+                    settings.segments.saturating_sub(2).max(2)
+                } else {
+                    1
+                }
+                .clamp(1, 8);
+                let first = segments << 8;
+                let base = (tile as u32) << 16;
+                self.draws.push(Draw {
+                    vertices: first..first + 2 * segments + 1,
+                    instances: base..base + count,
+                    scatter: false,
+                    distance,
+                });
+                self.stats.blades += u64::from(count);
+            }
+        }
+        for (layer, scatter) in vegetation.scatter.iter().enumerate().take(MAX_SCATTER) {
+            let area = SCATTER_TILE * SCATTER_TILE;
+            let per_tile = (scatter.placement.density * settings.density * area)
+                .round()
+                .clamp(0.0, MAX_TILE_INSTANCES as f32);
+            uniform.scatter[layer] = ScatterGpu {
+                tile: [
+                    gpu.scatter.origin.x,
+                    gpu.scatter.origin.y,
+                    SCATTER_TILE,
+                    gpu.scatter.counts[0] as f32,
+                ],
+                shape: [
+                    scatter.scale[0],
+                    scatter.scale[1],
+                    per_tile,
+                    scatter.kind.index() as f32,
+                ],
+                color: extend(scatter.color, (scatter.placement.seed % (1 << 24)) as f32),
+                lod: [
+                    scatter.stiffness,
+                    settings.near * 1.5,
+                    settings.scatter_distance,
+                    0.0,
+                ],
+            };
+            let reach = scatter.scale[1]
+                * if scatter.kind == ScatterKind::Bush {
+                    1.0
+                } else {
+                    0.8
+                };
+            for (tile, info) in gpu.scatter.tiles.iter().enumerate() {
+                if info.mask[layer + 1] == 0 || per_tile < 1.0 || tile >= 1 << 16 {
+                    continue;
+                }
+                let Some(distance) = tile_distance(&gpu.scatter, tile, info, reach, eye, &frustum)
+                else {
+                    continue;
+                };
+                let count = (per_tile
+                    * keep(distance, settings.near * 1.5, settings.scatter_distance))
+                .ceil()
+                .min(per_tile) as u32;
+                if count == 0 {
+                    continue;
+                }
+                let vertices = if distance < settings.scatter_distance * 0.4 {
+                    scatter.kind.vertex_count()
+                } else {
+                    scatter.kind.reduced_vertex_count()
+                };
+                let first = (layer as u32) << 12;
+                let base = (tile as u32) << 16;
+                self.draws.push(Draw {
+                    vertices: first..first + vertices,
+                    instances: base..base + count,
+                    scatter: true,
+                    distance,
+                });
+                self.stats.plants += u64::from(count);
+            }
+        }
+        // Front to back, so near blades reject the hidden ones behind them early.
+        self.draws.sort_by(|a, b| {
+            (a.scatter, a.distance)
+                .partial_cmp(&(b.scatter, b.distance))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        self.stats.draws = self.draws.len() as u32;
+        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+
+        if interactive {
+            let source = field.current;
+            let target = 1 - source;
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Grass interaction field step"),
+                layout: &self.compute_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&gpu.heightmap),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&field.views[source]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&field.views[target]),
+                    },
+                ],
+            });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Grass interaction field"),
+                timestamp_writes: crate::gpu_timer::compute_stamp(stamps, "Vegetation"),
+            });
+            pass.set_pipeline(&self.field_pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            let groups = field_size.div_ceil(8);
+            pass.dispatch_workgroups(groups, groups, 1);
+            field.current = target;
+            self.group = None;
+            self.stats.field_passes = 1;
+        }
+        if self.group.is_none() {
+            self.group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Vegetation resources"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&gpu.heightmap),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&gpu.mask),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&field.views[field.current]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            }));
+        }
+    }
+
+    /// Records the draws; the renderer has bound groups 0 to 2 of the forward pass.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, sample_count: u32) {
+        let Some(group) = &self.group else {
+            return;
+        };
+        if self.draws.is_empty() {
+            return;
+        }
+        let pipelines = self
+            .multisample
+            .as_ref()
+            .filter(|_| sample_count > 1)
+            .unwrap_or(&self.single_sample);
+        pass.set_bind_group(3, group, &[]);
+        let mut scatter = None;
+        for draw in &self.draws {
+            if scatter != Some(draw.scatter) {
+                pass.set_pipeline(if draw.scatter {
+                    &pipelines.scatter
+                } else {
+                    &pipelines.grass
+                });
+                scatter = Some(draw.scatter);
+            }
+            pass.draw(draw.vertices.clone(), draw.instances.clone());
+        }
+    }
+
+    fn upload_terrain(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        terrain: &Arc<Terrain>,
+    ) {
+        let [width, height] = terrain.field.resolution;
+        let masks = terrain.vegetation.masks(terrain);
+        let texture = |label, format, bytes: &[u8], texel: u32| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                texture.as_image_copy(),
+                bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * texel),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            texture.create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let heightmap = texture(
+            "Vegetation heightmap",
+            wgpu::TextureFormat::R32Float,
+            bytemuck::cast_slice(&terrain.field.heights),
+            4,
+        );
+        let mask = texture(
+            "Vegetation masks",
+            wgpu::TextureFormat::Rgba8Unorm,
+            bytemuck::cast_slice(&masks),
+            4,
+        );
+        self.terrain = Some(TerrainGpu {
+            source: Arc::clone(terrain),
+            heightmap,
+            mask,
+            grass: TileGrid::new(terrain, &masks, GRASS_TILE),
+            scatter: TileGrid::new(terrain, &masks, SCATTER_TILE),
+        });
+        self.group = None;
+    }
+}
+
+fn extend(color: [f32; 3], w: f32) -> [f32; 4] {
+    [color[0], color[1], color[2], w]
+}
+
+/// Distance from the eye to a visible tile, or `None` when it is outside the frustum.
+fn tile_distance(
+    grid: &TileGrid,
+    tile: usize,
+    info: &TileInfo,
+    reach: f32,
+    eye: Vec3,
+    frustum: &Frustum,
+) -> Option<f32> {
+    let (min, max) = grid.rect(tile);
+    let bounds = Bounds {
+        min: Vec3::new(min.x - reach, info.min_y - 0.05, min.y - reach),
+        max: Vec3::new(max.x + reach, info.max_y + reach, max.y + reach),
+    };
+    if !frustum.intersects(bounds) {
+        return None;
+    }
+    let closest = eye.clamp(
+        Vec3::new(min.x, info.min_y, min.y),
+        Vec3::new(max.x, info.max_y, max.y),
+    );
+    Some(eye.distance(closest))
+}
+
+/// Vegetation follows the terrain's chunk entities: hidden terrain hides it too.
+fn terrain_visible(scene: &Scene, asset: u32) -> bool {
+    scene.entities.iter().any(|entity| {
+        matches!(entity.mesh, Some(MeshKind::Imported { asset: id, .. }) if id == asset)
+            && scene.is_visible(entity.id)
+    })
+}
+
+fn create_field(device: &wgpu::Device, size: u32) -> Field {
+    let view = |label| {
+        device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size,
+                    height: size,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: FIELD_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default())
+    };
+    Field {
+        size,
+        views: [view("Grass field A"), view("Grass field B")],
+        current: 0,
+        window: None,
+    }
+}
+
+fn plant_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    vertex: &str,
+    topology: wgpu::PrimitiveTopology,
+    samples: u32,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(vertex),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(vertex),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology,
+            cull_mode: None,
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: true,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("plant_fs"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: HDR_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview: None,
+        cache: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uniform_layout_matches_the_wgsl_struct() {
+        // 13 vec4 fields, 16 interactors of two vec4s and 3 scatter layers of four.
+        assert_eq!(std::mem::size_of::<Uniform>(), (13 + 32 + 12) * 16);
+    }
+
+    #[test]
+    fn frame_matches_forward_shader() {
+        let frame = |source: &'static str| {
+            source
+                .split_once("struct Frame {")
+                .unwrap()
+                .1
+                .split_once("};")
+                .unwrap()
+                .0
+        };
+        assert_eq!(
+            frame(include_str!("grass.wgsl")),
+            frame(include_str!("../scene.wgsl"))
+        );
+    }
+
+    #[test]
+    fn shaders_parse_and_validate() {
+        let sources = [
+            format!("{WIND_WGSL}\n{COMMON_WGSL}\n{}", include_str!("grass.wgsl")),
+            format!("{COMMON_WGSL}\n{}", include_str!("field.wgsl")),
+        ];
+        for source in sources {
+            let module = wgpu::naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+            wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .expect("vegetation shaders validate");
+        }
+    }
+}

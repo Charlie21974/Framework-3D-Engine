@@ -153,6 +153,10 @@ pub struct Scene {
     pub atmosphere: Atmosphere,
     #[serde(default)]
     pub sky: crate::atmosphere::SkySettings,
+    #[serde(default)]
+    pub wind: crate::wind::Wind,
+    #[serde(default)]
+    pub terrain: Option<std::sync::Arc<crate::terrain::Terrain>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdri: Option<crate::library::LibrarySource>,
     #[serde(default)]
@@ -248,6 +252,8 @@ impl Scene {
             sun: Sun::default(),
             atmosphere: Atmosphere::default(),
             sky: Default::default(),
+            wind: Default::default(),
+            terrain: None,
             hdri: None,
             post: Default::default(),
         }

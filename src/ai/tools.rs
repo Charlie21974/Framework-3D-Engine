@@ -24,6 +24,7 @@ use crate::{
     runtime::{Input, PlayState, World},
     scene::{Atmosphere, Entity, Material, Scene, Sun, UNTITLED_NAME},
     storage,
+    vegetation::tool::{TerrainRequest, TerrainSync, TerrainTool, ToolMode},
 };
 
 /// How a tool touches engine state.
@@ -329,9 +330,12 @@ static TOOLS: &[Tool] = &[
         Read,
         false,
         None,
-        empty,
+        || object(
+            json!({"x":{"type":"number"},"z":{"type":"number"},"time":{"type":"number"}}),
+            &[]
+        ),
         Engine(lighting_get),
-        "Read sun, atmosphere, physical sky, time of day and cloud settings."
+        "Read sun, atmosphere, physical sky, time of day, clouds, wind and terrain. Sample height, normal and wind velocity at optional x, z and time."
     ),
     tool!(
         "lighting_set",
@@ -341,7 +345,7 @@ static TOOLS: &[Tool] = &[
         None,
         lighting_schema,
         Engine(lighting_set),
-        "Change sun, atmosphere or sky settings. Enable sky.enabled to override the panorama and drive sun direction from local solar time. Omitted fields keep their value."
+        "Edit the scene environment. Use generate.operation=create for a 64 m grass terrain (amplitude 0 for flat), noise or erosion. Stroke points are world [x,z] in order. Flatten samples the first point. Paint uses a zero-based channel. Patch vegetation.wind or vegetation.grass, set grass to null to disable it, or replace scatter layers. Enable sky.enabled to override the panorama and drive sun direction from local solar time. Omitted fields keep their value."
     ),
     tool!(
         "graphics_get",
@@ -637,27 +641,28 @@ fn sky_schema() -> Value {
 fn lighting_schema() -> Value {
     object(
         json!({
-            "sun": {
-                "type": "object",
-                "properties": {
-                    "azimuth": {"type": "number", "minimum": -180, "maximum": 180, "description": "Degrees."},
-                    "elevation": {"type": "number", "minimum": 5, "maximum": 85, "description": "Degrees above the horizon."},
-                    "intensity": {"type": "number", "minimum": 0, "maximum": 8},
-                },
-                "additionalProperties": false,
-            },
-            "sky":sky_schema(),
-            "atmosphere": {
-                "type": "object",
-                "properties": {
-                    "fog_density": {"type": "number", "minimum": 0, "maximum": 0.1},
-                    "haze": {"type": "number", "minimum": 1, "maximum": 8},
-                    "environment": {"type": "boolean", "description": "Use the Forest Slope HDR panorama when the asset pack is present."},
-                    "environment_rotation": {"type": "number", "minimum": -180, "maximum": 180},
-                },
-                "additionalProperties": false,
-            },
-        }),
+                   "sun": {
+                       "type": "object",
+                       "properties": {
+                           "azimuth": {"type": "number", "minimum": -180, "maximum": 180, "description": "Degrees."},
+                           "elevation": {"type": "number", "minimum": 5, "maximum": 85, "description": "Degrees above the horizon."},
+                           "intensity": {"type": "number", "minimum": 0, "maximum": 8},
+                       },
+                       "additionalProperties": false,
+                   },
+                   "generate":generate_schema(), "stroke":stroke_schema(), "vegetation":vegetation_schema(),
+        "sky":sky_schema(),
+                   "atmosphere": {
+                       "type": "object",
+                       "properties": {
+                           "fog_density": {"type": "number", "minimum": 0, "maximum": 0.1},
+                           "haze": {"type": "number", "minimum": 1, "maximum": 8},
+                           "environment": {"type": "boolean", "description": "Use the Forest Slope HDR panorama when the asset pack is present."},
+                           "environment_rotation": {"type": "number", "minimum": -180, "maximum": 180},
+                       },
+                       "additionalProperties": false,
+                   },
+               }),
         &[],
     )
 }
@@ -1223,13 +1228,179 @@ fn component_remove(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
 // ---------------------------------------------------------------------------------------
 // Lighting and graphics
 
-fn lighting_get(ctx: &mut EngineContext<'_>, _: &Value) -> Outcome {
-    Ok(
-        json!({"sun": to_json(&ctx.scene.sun), "atmosphere": to_json(&ctx.scene.atmosphere), "sky": to_json(&ctx.scene.sky)}),
+fn generate_schema() -> Value {
+    object(
+        json!({
+        "operation":{"enum":["create","noise","thermal","hydraulic"]},
+        "seed":{"type":"integer","minimum":0},
+        "scale":{"type":"number","minimum":0.1,"maximum":1000},
+        "amplitude":{"type":"number","minimum":0,"maximum":100},
+        "octaves":{"type":"integer","minimum":1,"maximum":12},
+        "ridged":{"type":"boolean"},
+        "iterations":{"type":"integer","minimum":1,"maximum":100},
+        "talus_degrees":{"type":"number","minimum":1,"maximum":89},
+        "droplets":{"type":"integer","minimum":1,"maximum":200000}
+        }),
+        &["operation"],
+    )
+}
+fn stroke_schema() -> Value {
+    object(
+        json!({
+        "mode":{"enum":["raise","lower","smooth","flatten","noise","paint"]},
+        "points":{"type":"array","minItems":1,"maxItems":512,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-100000,"maximum":100000}}},
+        "radius":{"type":"number","minimum":0.25,"maximum":20},
+        "strength":{"type":"number","minimum":0.02,"maximum":4},
+        "falloff":{"type":"number","minimum":0,"maximum":1},
+        "channel":{"type":"integer","minimum":0},
+        "erase":{"type":"boolean"},
+        "seed":{"type":"integer","minimum":0}
+        }),
+        &["mode", "points"],
+    )
+}
+fn vegetation_schema() -> Value {
+    object(
+        json!({
+        "wind":object(json!({"speed":{"type":"number"},"direction_deg":{"type":"number"},"gustiness":{"type":"number"},"turbulence":{"type":"number"}}),&[]),
+        "grass":{"type":["object","null"],"description":"Partial GrassStyle, including placement.density, height [min,max], width, stiffness and colors."},
+        "scatter":{"type":"array","maxItems":3,"items":{"type":"object","required":["kind"],"properties":{"kind":{"enum":["Fern","Flower","Bush"]},"name":{"type":"string"},"placement":{"type":"object"},"scale":{"type":"array"},"color":{"type":"array"},"stiffness":{"type":"number"}},"additionalProperties":false}}
+        }),
+        &[],
     )
 }
 
+fn lighting_get(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
+    let x = field(input, "x")?.unwrap_or(0.0);
+    let z = field(input, "z")?.unwrap_or(0.0);
+    let time = field(input, "time")?.unwrap_or(0.0);
+    Ok(json!({
+       "sun":ctx.scene.sun, "sky":ctx.scene.sky, "atmosphere":ctx.scene.atmosphere,
+       "wind":ctx.scene.wind,
+       "velocity":ctx.scene.wind.velocity(glam::Vec3::new(x,0.0,z),time),
+       "terrain":ctx.scene.terrain.as_ref().map(|t|json!({
+          "height":t.height(x,z), "normal":t.normal(x,z), "origin":t.field.origin,
+          "size":t.field.size, "resolution":t.field.resolution,
+          "channels":t.paint.iter().map(|p|&p.name).collect::<Vec<_>>(),
+          "weights":(0..t.paint.len()).map(|i|t.paint_weight(i,x,z)).collect::<Vec<_>>(),
+          "vegetation":t.vegetation
+       }))
+    }))
+}
+
+// The dispatcher compares entities, sun and atmosphere only. Record field-only
+// changes here until same_scene includes terrain and wind. Creation adds entities
+// and is therefore already recorded by the dispatcher.
+fn finish_terrain_edit(ctx: &mut EngineContext<'_>, before: Scene) {
+    if before.wind == ctx.scene.wind && before.terrain == ctx.scene.terrain {
+        return;
+    }
+    if !ctx.live {
+        let mut sync = TerrainSync::default();
+        sync.reset(&before);
+        sync.update(ctx.scene, ctx.assets);
+    }
+    if super::same_scene(&before, ctx.scene) {
+        ctx.history
+            .record("AI: lighting_set", None, before, std::time::Instant::now());
+        *ctx.baseline = ctx.scene.clone();
+        *ctx.dirty = true;
+    }
+}
+
+fn terrain_generate(ctx: &mut EngineContext<'_>, input: &Value) -> Result<(), String> {
+    let mut tool = TerrainTool::default();
+    let mut generator = to_json(&tool.generator);
+    merge_patch(&mut generator, input);
+    tool.generator = serde_json::from_value(generator).map_err(|e| e.to_string())?;
+    tool.thermal_iterations = field(input, "iterations")?.unwrap_or(tool.thermal_iterations);
+    tool.talus_degrees = field(input, "talus_degrees")?.unwrap_or(tool.talus_degrees);
+    tool.droplets = field(input, "droplets")?.unwrap_or(tool.droplets);
+    tool.request = Some(match input["operation"].as_str() {
+        Some("create") => TerrainRequest::Create,
+        Some("noise") => TerrainRequest::AddNoise,
+        Some("thermal") => TerrainRequest::Thermal,
+        _ => TerrainRequest::Hydraulic,
+    });
+    tool.apply_request(ctx.scene, ctx.assets)
+        .expect("request set")?;
+    Ok(())
+}
+
+fn terrain_stroke(ctx: &mut EngineContext<'_>, input: &Value) -> Result<(), String> {
+    let mut tool = TerrainTool::default();
+    tool.mode = ToolMode::ALL
+        .into_iter()
+        .find(|mode| {
+            mode.label()
+                .eq_ignore_ascii_case(input["mode"].as_str().unwrap_or_default())
+        })
+        .ok_or("Unknown mode")?;
+    tool.radius = field(input, "radius")?.unwrap_or(tool.radius);
+    tool.strength = field(input, "strength")?.unwrap_or(tool.strength);
+    tool.falloff = field(input, "falloff")?.unwrap_or(tool.falloff);
+    tool.generator.seed = field(input, "seed")?.unwrap_or(tool.generator.seed);
+    tool.paint_channel = field(input, "channel")?.unwrap_or(0);
+    tool.erase = field(input, "erase")?.unwrap_or(false);
+    let mut hit = false;
+    for [x, z] in field::<Vec<[f32; 2]>>(input, "points")?.ok_or("Missing points")? {
+        let y = ctx
+            .scene
+            .terrain
+            .as_ref()
+            .ok_or("Create terrain first")?
+            .height(x, z);
+        hit |= tool.stroke(
+            ctx.scene,
+            glam::Vec3::new(x, y + 1.0, z),
+            glam::Vec3::NEG_Y,
+            0.1,
+        );
+    }
+    if !hit {
+        return Err("Stroke missed the terrain or paint channel".into());
+    }
+    Ok(())
+}
+
+fn vegetation_set(ctx: &mut EngineContext<'_>, input: &Value) -> Result<(), String> {
+    use crate::vegetation::{ScatterKind, ScatterLayer};
+    if let Some(patch) = input.get("wind") {
+        let mut value = to_json(&ctx.scene.wind);
+        merge_patch(&mut value, patch);
+        ctx.scene.wind = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        ctx.scene.wind.validate()?;
+    }
+    if input.get("grass").is_some() || input.get("scatter").is_some() {
+        let terrain =
+            std::sync::Arc::make_mut(ctx.scene.terrain.as_mut().ok_or("Create terrain first")?);
+        let mut vegetation = to_json(&terrain.vegetation);
+        if let Some(grass) = input.get("grass") {
+            if grass.is_null() {
+                vegetation["grass"] = Value::Null;
+            } else {
+                merge_patch(&mut vegetation["grass"], grass);
+            }
+        }
+        if let Some(layers) = input["scatter"].as_array() {
+            let mut scatter = Vec::new();
+            for patch in layers {
+                let kind: ScatterKind = field(patch, "kind")?.ok_or("Missing kind")?;
+                let mut layer = to_json(&ScatterLayer::new(kind.label(), kind));
+                merge_patch(&mut layer, patch);
+                scatter.push(layer);
+            }
+            vegetation["scatter"] = Value::Array(scatter);
+        }
+        terrain.vegetation = serde_json::from_value(vegetation).map_err(|e| e.to_string())?;
+        terrain.vegetation.validate(terrain.paint.len())?;
+    }
+    Ok(())
+}
+
 fn lighting_set(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
+    let before = ctx.scene.clone();
+
     if let Some(patch) = input.get("sun") {
         let mut sun = to_json(&ctx.scene.sun);
         merge_patch(&mut sun, patch);
@@ -1252,6 +1423,24 @@ fn lighting_set(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
         merge_patch(&mut sky, patch);
         ctx.scene.sky = serde_json::from_value(sky).map_err(|error| format!("sky: {error}"))?;
     }
+    let count = ctx.assets.len();
+    let mut apply = || -> Result<(), String> {
+        if let Some(generate) = input.get("generate") {
+            terrain_generate(ctx, generate)?;
+        }
+        if let Some(stroke) = input.get("stroke") {
+            terrain_stroke(ctx, stroke)?;
+        }
+        if let Some(settings) = input.get("vegetation") {
+            vegetation_set(ctx, settings)?;
+        }
+        Ok(())
+    };
+    if let Err(error) = apply() {
+        ctx.assets.truncate(count);
+        return Err(error);
+    }
+    finish_terrain_edit(ctx, before);
     lighting_get(ctx, input)
 }
 
@@ -1390,6 +1579,9 @@ fn history_step(ctx: &mut EngineContext<'_>, redo: bool) -> Outcome {
     };
     match label {
         Some(label) => {
+            if !ctx.live && ctx.scene.terrain.is_some() {
+                TerrainSync::default().update(ctx.scene, ctx.assets);
+            }
             if ctx.scene.atmosphere != atmosphere {
                 ctx.effects.push(Effect::AtmosphereChanged);
             }
@@ -1430,6 +1622,7 @@ fn play_start(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
     }
     if !ctx.runtime.is_running() {
         let camera = *ctx.camera;
+        crate::terrain::full_detail(ctx.scene);
         ctx.runtime.play(World {
             scene: ctx.scene,
             assets: ctx.assets,
@@ -1788,4 +1981,59 @@ fn build_run(ctx: &ProjectContext, input: &Value) -> Outcome {
 
 fn test_run(ctx: &ProjectContext, input: &Value) -> Outcome {
     cargo(ctx, input, true)
+}
+
+#[cfg(test)]
+mod terrain_tests {
+    use crate::ai::{Source, session::Session};
+    use serde_json::json;
+
+    #[test]
+    fn terrain_strokes_are_atomic_and_round_trip() -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = Session::open(dir.path(), Some("terrain.fw3d"))?;
+        session.call(
+            "lighting_set",
+            json!({"generate":{"operation":"create","amplitude":0}}),
+            Source::Test,
+        )?;
+        let flat = session.scene.terrain.clone();
+        session.call(
+            "lighting_set",
+            json!({"stroke":{"mode":"raise","points":[[0,0],[0.5,0],[1,0]]}}),
+            Source::Test,
+        )?;
+        let raised = session.scene.terrain.clone();
+        assert!(raised.as_ref().unwrap().height(0.0, 0.0) > 0.0);
+        assert_eq!(
+            session.call("history_undo", json!({}), Source::Test)?["label"],
+            "AI: lighting_set"
+        );
+        assert_eq!(session.scene.terrain, flat);
+        session.call("history_redo", json!({}), Source::Test)?;
+        assert_eq!(session.scene.terrain, raised);
+        session.call(
+            "lighting_set",
+            json!({"stroke":{"mode":"paint","strength":4,"points":[[0,0]]}}),
+            Source::Test,
+        )?;
+        let painted = session.scene.terrain.clone();
+        assert_eq!(painted.as_ref().unwrap().paint_weight(0, 0.0, 0.0), 1.0);
+        session.call("history_undo", json!({}), Source::Test)?;
+        assert_eq!(session.scene.terrain, raised);
+        session.call("history_redo", json!({}), Source::Test)?;
+        assert_eq!(session.scene.terrain, painted);
+        session.call("lighting_set",json!({"vegetation":{"wind":{"speed":9},"grass":{"width":0.012},"scatter":[{"kind":"Fern"},{"kind":"Flower"},{"kind":"Bush"}]}}),Source::Test)?;
+        session.save_if_dirty()?;
+        let reopened = Session::open(dir.path(), Some("terrain.fw3d"))?;
+        assert_eq!(reopened.scene.wind.speed, 9.0);
+        assert_eq!(reopened.scene.terrain, session.scene.terrain);
+        assert!(reopened.assets[0].parts.iter().any(|part| {
+            part.mesh
+                .vertices
+                .iter()
+                .any(|v| v.uv[0] > 0.7 && v.position[1] > 0.0)
+        }));
+        Ok(())
+    }
 }

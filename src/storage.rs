@@ -197,6 +197,12 @@ fn validate(scene: &Scene, assets: &[Asset]) -> Result<()> {
         }
     }
 
+    scene.wind.validate().map_err(invalid)?;
+    if let Some(terrain) = &scene.terrain {
+        terrain
+            .validate(asset_parts.get(&terrain.asset).copied())
+            .map_err(invalid)?;
+    }
     let mut parents = HashMap::with_capacity(scene.entities.len());
     for entity in &scene.entities {
         if entity.id == 0 || parents.insert(entity.id, entity.parent).is_some() {
@@ -668,9 +674,13 @@ mod tests {
         legacy.remove("atmosphere");
         legacy.remove("post");
         legacy.remove("sky");
+        legacy.remove("wind");
+        legacy.remove("terrain");
         legacy["sun"].as_object_mut().unwrap().remove("color");
         fs::write(&path, serde_json::to_vec(&document)?)?;
         let (scene, _) = load(&path)?;
+        assert!(scene.terrain.is_none());
+        assert_eq!(scene.wind, crate::wind::Wind::default());
         assert!(scene.atmosphere == Atmosphere::default());
         assert_eq!(scene.sky, crate::atmosphere::SkySettings::default());
         let old_path = directory.path().join("legacy.mosswood");

@@ -4,7 +4,7 @@ use glam::Vec3;
 
 use crate::graphics::{Quality, Settings};
 
-pub const USAGE: &str = "Usage: framework3d [--scene FILE.fw3d | --demo | --showcase | --stress] [--play] [--physics-demo] [--view EX,EY,EZ,TX,TY,TZ] [--capture OUT.png [--capture-size WxH] [--frames N]] [--benchmark] [--compact] [--scale 50..100] [--no-visibility] [--quality low|medium|high|ultra|cinematic]";
+pub const USAGE: &str = "Usage: framework3d [--scene FILE.fw3d | --demo | --showcase | --stress] [--play] [--physics-demo] [--view EX,EY,EZ,TX,TY,TZ] [--capture OUT.png [--capture-size WxH] [--frames N]] [--benchmark] [--compact] [--scale 50..100] [--no-visibility] [--quality low|medium|high|ultra|cinematic] [--grass-tier 0..4 | --no-grass] [--grass-interactor X,Z,RADIUS]";
 
 /// Renders the viewport offscreen at a fixed size, writes a PNG and exits.
 pub struct Capture {
@@ -27,6 +27,11 @@ pub struct Launch {
     pub view: Option<(Vec3, Vec3)>,
     pub capture: Option<Capture>,
     pub size: [f32; 2],
+    /// Vegetation quality tier; Some(0..=4). Off with --no-grass.
+    pub grass_tier: Option<u8>,
+    pub no_grass: bool,
+    /// Debug grass interactor: a sphere resting on the ground at X, Z.
+    pub grass_interactor: Option<[f32; 3]>,
     pub settings: Settings,
 }
 
@@ -43,6 +48,9 @@ impl Launch {
             view: None,
             capture: None,
             size: [1440.0, 900.0],
+            grass_tier: None,
+            no_grass: false,
+            grass_interactor: None,
             settings: Settings::default(),
         };
         let mut capture_size = [1280, 720];
@@ -70,6 +78,22 @@ impl Launch {
                         return None;
                     }
                     launch.settings.resolution = percent as f32 * 0.01;
+                }
+                "--no-grass" => launch.no_grass = true,
+                "--grass-tier" => {
+                    let tier = args.next()?.parse::<u8>().ok()?;
+                    launch.grass_tier = Some(tier).filter(|tier| *tier <= 4);
+                    launch.grass_tier?;
+                }
+                "--grass-interactor" => {
+                    let values = args
+                        .next()?
+                        .split(',')
+                        .map(|value| value.trim().parse::<f32>().ok().filter(|v| v.is_finite()))
+                        .collect::<Option<Vec<_>>>()?;
+                    let [x, z, radius] = values.try_into().ok()?;
+                    launch.grass_interactor = (radius > 0.0).then_some([x, z, radius]);
+                    launch.grass_interactor?;
                 }
                 "--view" => launch.view = Some(parse_view(&args.next()?)?),
                 "--capture" => capture_path = Some(PathBuf::from(args.next()?)),
@@ -132,6 +156,15 @@ mod tests {
         Launch::parse(text.split_whitespace().map(String::from))
     }
 
+    #[test]
+    fn grass_flags() {
+        let grass = parse("--showcase --grass-tier 2 --grass-interactor 1.5,-2,0.6").unwrap();
+        assert_eq!(grass.grass_tier, Some(2));
+        assert_eq!(grass.grass_interactor, Some([1.5, -2.0, 0.6]));
+        assert!(parse("--grass-tier 5").is_none());
+        assert!(parse("--grass-interactor 1,2").is_none());
+        assert!(parse("--no-grass").unwrap().no_grass);
+    }
     #[test]
     fn keeps_existing_benchmark_flags() {
         let launch = parse("--benchmark --compact --scale 75 --showcase").unwrap();
