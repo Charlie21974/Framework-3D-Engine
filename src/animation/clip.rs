@@ -168,7 +168,9 @@ impl Clip {
                 marker.name, marker.time, self.name, self.duration
             ));
         }
-        let at = self.markers.partition_point(|other| other.time <= marker.time);
+        let at = self
+            .markers
+            .partition_point(|other| other.time <= marker.time);
         self.markers.insert(at, marker);
         Ok(())
     }
@@ -316,8 +318,7 @@ impl RootMotion {
         if self.rotation {
             yaw = wrap_angle(to_yaw - from_yaw) + wrap_angle(end_yaw - start_yaw) * cycles;
             // The pose keeps the clip's starting facing, so travel happens relative to it.
-            translation =
-                Quat::from_rotation_y(-wrap_angle(from_yaw - start_yaw)) * translation;
+            translation = Quat::from_rotation_y(-wrap_angle(from_yaw - start_yaw)) * translation;
         }
         Motion { translation, yaw }
     }
@@ -411,12 +412,18 @@ pub(crate) mod tests {
         let pose = clip.pose_at(&skeleton, 0.25);
         assert!((pose.local[0].translation - Vec3::new(0.0, 0.1, 0.5)).length() < 1e-6);
         let angle = pose.local[1].rotation.angle_between(Quat::IDENTITY);
-        assert!((angle - std::f32::consts::FRAC_PI_8).abs() < 1e-5, "slerp: {angle}");
+        assert!(
+            (angle - std::f32::consts::FRAC_PI_8).abs() < 1e-5,
+            "slerp: {angle}"
+        );
         assert_eq!(
             clip.pose_at(&skeleton, 5.0).local[0].translation,
             Vec3::new(0.0, 0.0, 2.0)
         );
-        assert_eq!(clip.pose_at(&skeleton, -1.0).local[0].translation, Vec3::ZERO);
+        assert_eq!(
+            clip.pose_at(&skeleton, -1.0).local[0].translation,
+            Vec3::ZERO
+        );
         // Untouched joints keep their rest values.
         assert_eq!(pose.local[2], skeleton.joints[2].rest);
         assert!((clip.local_time(2.25, true) - 0.25).abs() < 1e-6);
@@ -473,12 +480,24 @@ pub(crate) mod tests {
         assert!((spin.sample(0.4).length() - 1.0).abs() < 1e-5);
 
         assert!(
-            Track::new(0, Property::Scale, Interpolation::Linear, vec![1.0, 0.0], vec![Vec4::ONE; 2])
-                .is_err()
+            Track::new(
+                0,
+                Property::Scale,
+                Interpolation::Linear,
+                vec![1.0, 0.0],
+                vec![Vec4::ONE; 2]
+            )
+            .is_err()
         );
         assert!(
-            Track::new(0, Property::Scale, Interpolation::CubicSpline, vec![0.0], vec![Vec4::ONE])
-                .is_err()
+            Track::new(
+                0,
+                Property::Scale,
+                Interpolation::CubicSpline,
+                vec![0.0],
+                vec![Vec4::ONE]
+            )
+            .is_err()
         );
     }
 
@@ -487,9 +506,19 @@ pub(crate) mod tests {
         let clip = walk_clip();
         assert_eq!(clip.markers_between(0.0, 0.5, false, true), ["left"]);
         assert!(clip.markers_between(0.25, 0.5, false, false).is_empty());
-        assert_eq!(clip.markers_between(0.7, 1.3, true, false), ["right", "left"]);
+        assert_eq!(
+            clip.markers_between(0.7, 1.3, true, false),
+            ["right", "left"]
+        );
         assert_eq!(clip.markers_between(0.0, 2.0, true, false).len(), 4);
-        assert!(clip.clone().add_marker(Marker { time: 3.0, name: "late".into() }).is_err());
+        assert!(
+            clip.clone()
+                .add_marker(Marker {
+                    time: 3.0,
+                    name: "late".into()
+                })
+                .is_err()
+        );
     }
 
     #[test]

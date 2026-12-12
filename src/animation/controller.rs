@@ -265,7 +265,10 @@ impl ControllerDef {
                     MotionDef::Blend1d { parameter, points } => {
                         float(parameter)?;
                         if points.is_empty() || points.iter().any(|(x, _)| !x.is_finite()) {
-                            return Err(at(format!("state {} needs finite blend points", state.name)));
+                            return Err(at(format!(
+                                "state {} needs finite blend points",
+                                state.name
+                            )));
                         }
                     }
                     MotionDef::Blend2d { x, y, points } => {
@@ -274,23 +277,34 @@ impl ControllerDef {
                         if points.is_empty()
                             || points.iter().any(|(p, _)| !Vec2::from(*p).is_finite())
                         {
-                            return Err(at(format!("state {} needs finite blend points", state.name)));
+                            return Err(at(format!(
+                                "state {} needs finite blend points",
+                                state.name
+                            )));
                         }
                     }
                 }
             }
             if !names.contains(layer.default_state.as_str()) {
-                return Err(at(format!("default state {:?} does not exist", layer.default_state)));
+                return Err(at(format!(
+                    "default state {:?} does not exist",
+                    layer.default_state
+                )));
             }
             for transition in &layer.transitions {
                 if transition.from != "*" && !names.contains(transition.from.as_str()) {
-                    return Err(at(format!("transition from unknown state {}", transition.from)));
+                    return Err(at(format!(
+                        "transition from unknown state {}",
+                        transition.from
+                    )));
                 }
                 if !names.contains(transition.to.as_str()) {
                     return Err(at(format!("transition to unknown state {}", transition.to)));
                 }
                 if !transition.duration.is_finite() || transition.duration < 0.0 {
-                    return Err(at("transition durations must be zero or more seconds".into()));
+                    return Err(at(
+                        "transition durations must be zero or more seconds".into()
+                    ));
                 }
                 if transition
                     .exit_time
@@ -300,9 +314,7 @@ impl ControllerDef {
                 }
                 for condition in &transition.conditions {
                     let expected = match condition.op {
-                        Op::Greater | Op::Less | Op::Equals | Op::NotEquals => {
-                            ParameterKind::Float
-                        }
+                        Op::Greater | Op::Less | Op::Equals | Op::NotEquals => ParameterKind::Float,
                         Op::True | Op::False => ParameterKind::Bool,
                         Op::Trigger => ParameterKind::Trigger,
                     };
@@ -321,7 +333,10 @@ impl ControllerDef {
         }
         for marker in &self.markers {
             if !marker.time.is_finite() || marker.time < 0.0 || marker.name.is_empty() {
-                return Err(format!("marker {:?} on {} is invalid", marker.name, marker.clip));
+                return Err(format!(
+                    "marker {:?} on {} is invalid",
+                    marker.name, marker.clip
+                ));
             }
         }
         Ok(())
@@ -363,6 +378,7 @@ impl Parameters {
         self.values.get(name).map(|&(_, value)| value)
     }
 
+    #[cfg(test)]
     pub fn iter(&self) -> impl Iterator<Item = (&str, ParameterKind, f32)> {
         self.values
             .iter()
@@ -429,6 +445,7 @@ struct Active {
 
 #[derive(Clone, Debug)]
 struct Layer {
+    #[cfg(test)]
     name: String,
     weight: f32,
     mask: Option<Vec<f32>>,
@@ -493,6 +510,7 @@ pub struct Output {
 }
 
 /// A summary of one playing state, for tools.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActiveState {
     pub name: String,
@@ -524,9 +542,8 @@ impl Controller {
             })?;
         }
         let clip_index = |name: &str| {
-            clips
-                .iter()
-                .position(|clip| clip.name == name)
+            model
+                .clip(name)
                 .ok_or_else(|| format!("{} has no clip named {name}", model.name))
         };
         let mut layers = Vec::new();
@@ -584,6 +601,7 @@ impl Controller {
             };
             let default = state_index(&layer.default_state).unwrap_or_default();
             layers.push(Layer {
+                #[cfg(test)]
                 name: layer.name.clone(),
                 weight: layer.weight,
                 mask,
@@ -616,6 +634,7 @@ impl Controller {
                 return Err(format!("{} has no animation clips", model.name));
             }
             layers.push(Layer {
+                #[cfg(test)]
                 name: "base".into(),
                 weight: 1.0,
                 mask: None,
@@ -661,6 +680,7 @@ impl Controller {
         &self.model
     }
 
+    #[cfg(test)]
     pub fn parameters(&self) -> &Parameters {
         &self.parameters
     }
@@ -701,6 +721,7 @@ impl Controller {
     }
 
     /// Playing states of a layer, oldest first; the last one is current.
+    #[cfg(test)]
     pub fn active_states(&self, layer: usize) -> Vec<ActiveState> {
         let Some(layer) = self.layers.get(layer) else {
             return Vec::new();
@@ -717,8 +738,12 @@ impl Controller {
             .collect()
     }
 
+    #[cfg(test)]
     pub fn layer_names(&self) -> Vec<&str> {
-        self.layers.iter().map(|layer| layer.name.as_str()).collect()
+        self.layers
+            .iter()
+            .map(|layer| layer.name.as_str())
+            .collect()
     }
 
     /// (clip, weight) pairs a state currently blends.
@@ -841,8 +866,7 @@ impl Controller {
                     let clip = &self.clips[clip_index];
                     let to = active.phase * clip.duration;
                     let from = active.previous * clip.duration;
-                    let mut pose = rest.clone();
-                    clip.sample(clip.local_time(to, state.looping), &mut pose);
+                    let mut pose = clip.pose_at(skeleton, clip.local_time(to, state.looping));
                     if layer_index == 0
                         && let Some(root) = &self.root
                     {
@@ -886,7 +910,12 @@ impl Controller {
                     layer.mask.as_deref(),
                 );
             } else {
-                blend_masked(&mut final_pose, &layer_pose, layer.weight, layer.mask.as_deref());
+                blend_masked(
+                    &mut final_pose,
+                    &layer_pose,
+                    layer.weight,
+                    layer.mask.as_deref(),
+                );
             }
 
             let layer = &mut self.layers[layer_index];
@@ -1022,8 +1051,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn crossfade_samples_walk_and_skins_a_vertex_at_the_mid_joint() {
+        use crate::animation::skinning::{SkinVertex, SkinnedMesh, skin_cpu};
+        use glam::Mat4;
+
+        let model = test_model();
+        let mut controller = Controller::new(model.clone(), &locomotion()).unwrap();
+        controller.set_parameter("speed", 2.0).unwrap();
+        controller.update(0.0);
+        let pose = controller.update(0.25).pose;
+        let joints = model.skeleton.model_matrices(&pose);
+        let mesh = SkinnedMesh {
+            name: "mid".into(),
+            color: [1.0; 4],
+            vertices: vec![SkinVertex {
+                position: Vec3::Y.to_array(),
+                normal: Vec3::Z.to_array(),
+                weights: [1.0, 0.0, 0.0, 0.0],
+                ..Default::default()
+            }],
+            indices: vec![],
+            palette: vec![(1, Mat4::from_translation(-Vec3::Y))],
+        };
+        let vertex = skin_cpu(&mesh.vertices, &mesh.skin_matrices(&joints))[0];
+        // Walk has moved (0, 0.1, 0.5). Its weight halfway through the fade is 0.5.
+        assert!(Vec3::from(vertex.position).abs_diff_eq(Vec3::new(0.0, 1.05, 0.25), 1e-6));
+    }
+
+    #[test]
     fn transitions_follow_conditions_crossfade_and_consume_triggers() {
         let mut controller = Controller::new(test_model(), &locomotion()).unwrap();
+        assert_eq!(controller.layer_names().len(), 1);
+        assert_eq!(
+            controller.parameters().iter().count(),
+            locomotion().parameters.len()
+        );
         controller.update(0.1);
         assert_eq!(current(&controller), "idle");
 
@@ -1122,12 +1184,14 @@ pub(crate) mod tests {
             seen.extend(controller.update(0.1).events);
         }
         assert_eq!(seen, ["right", "left"]);
-        assert!(Controller::new(test_model(), &{
-            let mut bad = def.clone();
-            bad.markers[0].clip = "moonwalk".into();
-            bad
-        })
-        .is_err());
+        assert!(
+            Controller::new(test_model(), &{
+                let mut bad = def.clone();
+                bad.markers[0].clip = "moonwalk".into();
+                bad
+            })
+            .is_err()
+        );
     }
 
     #[test]
@@ -1148,7 +1212,12 @@ pub(crate) mod tests {
         });
         let mut controller = Controller::new(test_model(), &def).unwrap();
         let pose = controller.update(0.1).pose;
-        assert!(pose.local[2].rotation.angle_between(Quat::from_rotation_x(1.0)) < 1e-5);
+        assert!(
+            pose.local[2]
+                .rotation
+                .angle_between(Quat::from_rotation_x(1.0))
+                < 1e-5
+        );
         assert_eq!(pose.local[1].rotation, Quat::IDENTITY);
 
         def.layers[1].blend = LayerBlend::Additive;
@@ -1156,7 +1225,12 @@ pub(crate) mod tests {
         def.layers[1].mask.clear();
         let mut controller = Controller::new(test_model(), &def).unwrap();
         let pose = controller.update(0.1).pose;
-        assert!(pose.local[2].rotation.angle_between(Quat::from_rotation_x(0.5)) < 1e-5);
+        assert!(
+            pose.local[2]
+                .rotation
+                .angle_between(Quat::from_rotation_x(0.5))
+                < 1e-5
+        );
         assert_eq!(pose.local[0].translation, Vec3::ZERO);
     }
 

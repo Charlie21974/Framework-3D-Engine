@@ -47,8 +47,7 @@ pub fn markers_path(model: &Path) -> PathBuf {
 pub fn load(path: &Path) -> Result<CharacterModel, String> {
     let fail = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let gltf::Gltf { document, blob } = gltf::Gltf::open(path).map_err(|e| fail(&e))?;
-    let buffers =
-        gltf::import_buffers(&document, path.parent(), blob).map_err(|e| fail(&e))?;
+    let buffers = gltf::import_buffers(&document, path.parent(), blob).map_err(|e| fail(&e))?;
     let data = |buffer: gltf::Buffer<'_>| buffers.get(buffer.index()).map(|data| &data.0[..]);
 
     // Joints in parent-first order, from the scene roots.
@@ -62,7 +61,10 @@ pub fn load(path: &Path) -> Result<CharacterModel, String> {
             for node in document.nodes().flat_map(|node| node.children()) {
                 child[node.index()] = true;
             }
-            document.nodes().filter(|node| !child[node.index()]).collect()
+            document
+                .nodes()
+                .filter(|node| !child[node.index()])
+                .collect()
         }
     };
     let mut joint_of = vec![None; document.nodes().count()];
@@ -82,8 +84,7 @@ pub fn load(path: &Path) -> Result<CharacterModel, String> {
             rotation: Quat::from_array(rotation).normalize(),
             scale: Vec3::from(scale),
         };
-        if !rest.translation.is_finite() || !rest.rotation.is_finite() || !rest.scale.is_finite()
-        {
+        if !rest.translation.is_finite() || !rest.rotation.is_finite() || !rest.scale.is_finite() {
             return Err(fail(&"a node has a nonfinite transform"));
         }
         joints.push(Joint {
@@ -115,7 +116,10 @@ pub fn load(path: &Path) -> Result<CharacterModel, String> {
                     .map(|(index, joint)| {
                         let joint = joint_of[joint.index()]
                             .ok_or_else(|| fail(&"a skin joint is not in the scene"))?;
-                        Ok((joint, inverse_binds.get(index).copied().unwrap_or(Mat4::IDENTITY)))
+                        Ok((
+                            joint,
+                            inverse_binds.get(index).copied().unwrap_or(Mat4::IDENTITY),
+                        ))
                     })
                     .collect::<Result<Vec<_>, String>>()?
             }
@@ -129,8 +133,9 @@ pub fn load(path: &Path) -> Result<CharacterModel, String> {
             .or_else(|| mesh.name())
             .map_or_else(|| format!("mesh {}", mesh.index()), str::to_owned);
         for primitive in mesh.primitives() {
-            if let Some(part) = load_primitive(&primitive, &name, &palette, node.skin().is_some(), &buffers)
-                .map_err(|e| fail(&e))?
+            if let Some(part) =
+                load_primitive(&primitive, &name, &palette, node.skin().is_some(), &buffers)
+                    .map_err(|e| fail(&e))?
             {
                 meshes.push(part);
             }
@@ -178,9 +183,10 @@ pub fn load(path: &Path) -> Result<CharacterModel, String> {
                     .map_err(|e| fail(&format!("{}: {e}", animation.name().unwrap_or("clip"))))?,
             );
         }
-        let name = animation
-            .name()
-            .map_or_else(|| format!("Animation {}", animation.index() + 1), str::to_owned);
+        let name = animation.name().map_or_else(
+            || format!("Animation {}", animation.index() + 1),
+            str::to_owned,
+        );
         clips.push(Clip::new(name, tracks));
     }
 
@@ -221,7 +227,10 @@ fn load_primitive(
 ) -> Result<Option<SkinnedMesh>, String> {
     use gltf::mesh::Mode;
     let mode = primitive.mode();
-    if !matches!(mode, Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan) {
+    if !matches!(
+        mode,
+        Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan
+    ) {
         return Ok(None);
     }
     let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(|data| &data.0[..]));
@@ -258,7 +267,10 @@ fn load_primitive(
         (true, Some(weights)) => weights.into_f32().collect(),
         _ => vec![[1.0, 0.0, 0.0, 0.0]; count],
     };
-    if normals.len() != count || uvs.len() != count || joints.len() != count || weights.len() != count
+    if normals.len() != count
+        || uvs.len() != count
+        || joints.len() != count
+        || weights.len() != count
     {
         return Err(format!("{name} has vertex attributes of different lengths"));
     }
@@ -340,7 +352,7 @@ fn triangulate(indices: Vec<u32>, mode: gltf::mesh::Mode) -> Vec<u32> {
 
 fn generate_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
     let mut normals = vec![Vec3::ZERO; positions.len()];
-    for triangle in indices.chunks_exact(3) {
+    for triangle in indices.as_chunks::<3>().0 {
         let [a, b, c] = [0, 1, 2].map(|i| positions[triangle[i] as usize]);
         let normal = (b - a).cross(c - a);
         for &index in triangle {
@@ -363,7 +375,8 @@ mod tests {
 
     #[test]
     fn loads_the_kenney_character_with_skins_clips_and_markers() {
-        let model = load(&characters().join("kenney-mini-characters/character-male-a.glb")).unwrap();
+        let model =
+            load(&characters().join("kenney-mini-characters/character-male-a.glb")).unwrap();
         for name in ["root", "torso", "head", "leg-left", "leg-right", "arm-left"] {
             assert!(model.skeleton.find(name).is_some(), "missing joint {name}");
         }
@@ -374,7 +387,12 @@ mod tests {
             for vertex in &mesh.vertices {
                 let total: f32 = vertex.weights.iter().sum();
                 assert!((total - 1.0).abs() < 1e-4);
-                assert!(vertex.joints.iter().all(|&j| (j as usize) < mesh.palette.len()));
+                assert!(
+                    vertex
+                        .joints
+                        .iter()
+                        .all(|&j| (j as usize) < mesh.palette.len())
+                );
             }
         }
         for name in ["idle", "walk", "sprint", "jump"] {
@@ -422,10 +440,13 @@ mod tests {
         let source = characters().join("kenney-mini-characters/character-male-a.glb");
         let copy = folder.path().join("guy.glb");
         std::fs::copy(source, &copy).unwrap();
-        std::fs::write(markers_path(&copy), r#"{"moonwalk":[{"time":0.1,"name":"x"}]}"#).unwrap();
+        std::fs::write(
+            markers_path(&copy),
+            r#"{"moonwalk":[{"time":0.1,"name":"x"}]}"#,
+        )
+        .unwrap();
         assert!(load(&copy).unwrap_err().contains("moonwalk"));
         std::fs::write(markers_path(&copy), r#"{"walk":[{"time":99,"name":"x"}]}"#).unwrap();
         assert!(load(&copy).is_err());
     }
 }
-

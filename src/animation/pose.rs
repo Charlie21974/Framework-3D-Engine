@@ -83,7 +83,7 @@ impl Skeleton {
 
     /// Model-space matrices for every joint.
     pub fn model_matrices(&self, pose: &Pose) -> Vec<Mat4> {
-        let mut models: Vec<Mat4> = Vec::with_capacity(self.joints.len());
+        let mut models: Vec<Mat4> = Vec::with_capacity(self.len());
         for (joint, local) in self.joints.iter().zip(&pose.local) {
             let local = local.matrix();
             models.push(joint.parent.map_or(local, |parent| models[parent] * local));
@@ -106,7 +106,10 @@ impl Skeleton {
     pub fn mask(&self, roots: &[String]) -> Result<Vec<f32>, String> {
         let roots = roots
             .iter()
-            .map(|name| self.find(name).ok_or_else(|| format!("no joint named {name}")))
+            .map(|name| {
+                self.find(name)
+                    .ok_or_else(|| format!("no joint named {name}"))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Ok((0..self.joints.len())
             .map(|joint| {
@@ -125,6 +128,7 @@ pub struct Pose {
 }
 
 /// `out = a` blended towards `b` by `t`.
+#[cfg(test)]
 pub fn blend(a: &Pose, b: &Pose, t: f32) -> Pose {
     Pose {
         local: a

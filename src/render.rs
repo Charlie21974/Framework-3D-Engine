@@ -8,6 +8,8 @@ use eframe::{
 use glam::{Mat3, Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
+mod skinned;
+
 use crate::{
     ao::{ScreenFrame, ScreenSpace},
     assets::{Asset, SurfaceMaps},
@@ -295,6 +297,7 @@ pub struct Renderer {
     post: PostProcess,
     meshes: Vec<GpuMesh>,
     mesh_indices: HashMap<MeshKind, usize>,
+    skinned: HashMap<u32, usize>,
     lod_history: HashMap<u32, bool>,
     candidates: Vec<Candidate>,
     caster_bounds: Vec<Bounds>,
@@ -565,6 +568,7 @@ impl Renderer {
             post,
             meshes,
             mesh_indices,
+            skinned: HashMap::new(),
             lod_history: HashMap::new(),
             candidates: Vec::new(),
             caster_bounds: Vec::new(),
@@ -610,6 +614,7 @@ impl Renderer {
     }
 
     pub fn register_mesh(&mut self, kind: MeshKind, mesh: &Mesh, maps: &SurfaceMaps) {
+        self.clear_skinned();
         self.mesh_indices.insert(kind, self.meshes.len());
         let material = self
             .surfaces
@@ -626,6 +631,7 @@ impl Renderer {
 
     /// Drops imported meshes and per-scene history, for example when another scene opens.
     pub fn clear_imported_meshes(&mut self) {
+        self.clear_skinned();
         self.meshes
             .retain(|mesh| !matches!(mesh.kind, MeshKind::Imported { .. }));
         self.mesh_indices.clear();
@@ -1235,7 +1241,12 @@ impl Renderer {
             }
             let Some(mesh) = node
                 .mesh
-                .and_then(|kind| self.mesh_indices.get(&kind))
+                .and_then(|kind| {
+                    self.skinned
+                        .get(&node.id)
+                        .filter(|&&i| self.meshes[i].kind == kind)
+                        .or_else(|| self.mesh_indices.get(&kind))
+                })
                 .copied()
             else {
                 continue;

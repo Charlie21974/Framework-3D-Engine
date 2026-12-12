@@ -1,15 +1,11 @@
-//! Linear blend skinning on the CPU (reference) and on the GPU (compute shader).
-//!
-//! The GPU path writes `geometry::Vertex` records (position, normal, uv; 32 bytes) into a
-//! buffer created with `VERTEX | STORAGE` usage, so the renderer can bind it as the mesh
-//! vertex buffer with the usual index buffer.
+//! CPU linear blend skinning into the renderer's normal vertex format.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 
 use crate::geometry::Vertex;
 
-/// Source vertex for skinning. Matches `SkinVertex` in skinning.wgsl (64 bytes).
+/// Source vertex for skinning.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct SkinVertex {
@@ -57,6 +53,9 @@ fn normal_matrix(m: Mat3) -> Mat3 {
 fn blended(matrices: &[Mat4], vertex: &SkinVertex) -> Mat4 {
     let mut m = Mat4::ZERO;
     for k in 0..4 {
+        if vertex.weights[k] == 0.0 {
+            continue;
+        }
         let joint = matrices
             .get(vertex.joints[k] as usize)
             .copied()
@@ -66,17 +65,28 @@ fn blended(matrices: &[Mat4], vertex: &SkinVertex) -> Mat4 {
     m
 }
 
-/// CPU reference skinning; the GPU shader follows the same steps.
+/// Rigid parts share one transform and normal matrix across all vertices.
 pub fn skin_cpu(vertices: &[SkinVertex], matrices: &[Mat4]) -> Vec<Vertex> {
+    let rigid = match matrices {
+        [m] => Some((*m, normal_matrix(Mat3::from_mat4(*m)))),
+        _ => None,
+    };
     vertices
         .iter()
         .map(|vertex| {
-            let m = blended(matrices, vertex);
+            let (m, normals) = rigid.unwrap_or_else(|| {
+                let m = blended(matrices, vertex);
+                (m, normal_matrix(Mat3::from_mat4(m)))
+            });
             let position = m.transform_point3(Vec3::from(vertex.position));
             let source = Vec3::from(vertex.normal);
-            let normal = normal_matrix(Mat3::from_mat4(m)) * source;
+            let normal = normals * source;
             let length = normal.length();
-            let normal = if length > 1e-12 { normal / length } else { source };
+            let normal = if length > 1e-12 {
+                normal / length
+            } else {
+                source
+            };
             Vertex {
                 position: position.to_array(),
                 normal: normal.to_array(),
@@ -113,13 +123,14 @@ mod tests {
             ..vertex
         };
         let out = skin_cpu(&[slanted], &[squash]);
-        let expected = (Mat3::from_mat4(squash).inverse().transpose()
-            * Vec3::from(slanted.normal))
-        .normalize();
+        let expected = (Mat3::from_mat4(squash).inverse().transpose() * Vec3::from(slanted.normal))
+            .normalize();
         assert!((Vec3::from(out[0].normal) - expected).length() < 1e-5);
         // Mirroring keeps normals pointing outwards.
         let mirror = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
         let out = skin_cpu(&[slanted], &[mirror]);
-        assert!((Vec3::from(out[0].normal) - Vec3::new(-1.0, 1.0, 0.0).normalize()).length() < 1e-5);
+        assert!(
+            (Vec3::from(out[0].normal) - Vec3::new(-1.0, 1.0, 0.0).normalize()).length() < 1e-5
+        );
     }
 }

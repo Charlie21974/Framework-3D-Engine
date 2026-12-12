@@ -25,7 +25,11 @@ pub fn weights_1d(points: &[f32], x: f32) -> Vec<f32> {
         let (a, b) = (pair[0], pair[1]);
         if x >= points[a] && x <= points[b] {
             let span = points[b] - points[a];
-            let t = if span > 0.0 { (x - points[a]) / span } else { 0.0 };
+            let t = if span > 0.0 {
+                (x - points[a]) / span
+            } else {
+                0.0
+            };
             weights[a] = 1.0 - t;
             weights[b] = t;
             break;
@@ -65,7 +69,11 @@ pub fn weights_2d(points: &[Vec2], p: Vec2) -> Vec<f32> {
             let h = 1.0 - (p - pi).dot(edge) / length_squared;
             influence = influence.min(h.max(0.0));
         }
-        weights[i] = if influence.is_finite() { influence } else { 0.0 };
+        weights[i] = if influence.is_finite() {
+            influence
+        } else {
+            0.0
+        };
     }
     let total: f32 = weights.iter().sum();
     if total > 1e-9 {
@@ -111,13 +119,20 @@ mod tests {
             let w = weights_2d(&points, point);
             assert!((w[index] - 1.0).abs() < 1e-6, "{w:?}");
         }
-        for p in [Vec2::new(0.3, 0.6), Vec2::new(-0.8, -0.1), Vec2::new(2.0, 2.0)] {
+        for p in [
+            Vec2::new(0.3, 0.6),
+            Vec2::new(-0.8, -0.1),
+            Vec2::new(2.0, 2.0),
+        ] {
             let w = weights_2d(&points, p);
             assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-5);
             assert!(w.iter().all(|&w| w >= 0.0));
         }
         // Halfway between forward and centre, those two share the weight.
         let w = weights_2d(&points, Vec2::new(0.0, 0.5));
-        assert!((w[0] - 0.5).abs() < 1e-5 && (w[1] - 0.5).abs() < 1e-5, "{w:?}");
+        assert!(
+            (w[0] - 0.5).abs() < 1e-5 && (w[1] - 0.5).abs() < 1e-5,
+            "{w:?}"
+        );
     }
 }
