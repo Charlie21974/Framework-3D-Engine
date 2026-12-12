@@ -203,70 +203,326 @@ macro_rules! tool {
 use Handler::{Engine, Project};
 
 static TOOLS: &[Tool] = &[
-    tool!("scene_info", "scene", Read, false, None, empty, Engine(scene_info),
-        "Summary of the open scene: name, file, unsaved changes, entity and asset counts, sun, atmosphere, play state and undo history."),
-    tool!("scene_list_entities", "scene", Read, false, None, list_schema, Engine(scene_list_entities),
-        "List entities (id, parent, name, mesh, component keys, hidden, locked) in scene order. Filter by parent (null for roots) and page with offset and limit."),
-    tool!("scene_get_entity", "scene", Read, false, None, id_only, Engine(scene_get_entity),
-        "Everything about one entity: local transform, material, mesh, components, flags, world position, effective visibility and lock, and child IDs."),
-    tool!("scene_find", "scene", Read, false, None, find_schema, Engine(scene_find),
-        "Find entities by case-insensitive name substring, component key and/or mesh kind. All given filters must match."),
-    tool!("entity_create", "entity", Edit, false, None, create_schema, Engine(entity_create),
-        "Create an entity, optionally under a parent, with a mesh, transform, material, components and flags. Returns the new ID."),
-    tool!("entity_update", "entity", Edit, false, None, update_schema, Engine(entity_update),
-        "Change an entity with a JSON merge patch (RFC 7396) over name, transform, material, mesh, components, hidden and locked. Objects merge, null removes a component. Moving a locked entity needs \"locked\": false in the same patch."),
-    tool!("entity_delete", "entity", Edit, true, None, id_only, Engine(entity_delete),
-        "Delete an entity and all of its descendants. Destructive: needs confirmation. Undo restores it."),
-    tool!("entity_duplicate", "entity", Edit, false, None, id_only, Engine(entity_duplicate),
-        "Copy an entity and its descendants next to the original with fresh IDs. Returns the copy's root ID."),
-    tool!("entity_reparent", "entity", Edit, false, None, reparent_schema, Engine(entity_reparent),
-        "Move an entity under another parent, or to the root with parent null. keep_world (default true) keeps its world placement."),
-    tool!("component_types", "component", Read, false, None, empty, Project(component_types),
-        "Every registered component type with its key, label, description and default data."),
-    tool!("component_set", "component", Edit, false, None, component_set_schema, Engine(component_set),
-        "Add or replace a component on an entity. Without data the type's default is used. With merge true, data is merge-patched over the current value. Data is validated by the owning subsystem."),
-    tool!("component_remove", "component", Edit, false, None, component_key_schema, Engine(component_remove),
-        "Remove a component from an entity."),
-    tool!("lighting_get", "lighting", Read, false, None, empty, Engine(lighting_get),
-        "The directional sun (azimuth, elevation, intensity) and atmosphere (fog density, sky haze, HDR panorama and its rotation)."),
-    tool!("lighting_set", "lighting", Edit, false, None, lighting_schema, Engine(lighting_set),
-        "Change sun and atmosphere fields. Omitted fields keep their value. Ranges match the editor sliders."),
-    tool!("graphics_get", "graphics", Read, false, None, empty, Engine(graphics_get),
-        "The editor's graphics settings (anti-aliasing, shadows, culling, LOD, resolution scale). Outside the editor this returns the defaults."),
-    tool!("graphics_set", "graphics", Action, false, None, graphics_schema, Engine(graphics_set),
-        "Change graphics settings in the running editor (use --live). Omitted fields keep their value. Not part of the scene or its undo history."),
-    tool!("file_new", "file", Action, false, Some("the scene has unsaved changes"), new_schema, Engine(file_new),
-        "Replace the open scene with an empty one. Needs confirmation when there are unsaved changes. Clears the undo history."),
-    tool!("file_open", "file", Action, false, Some("the scene has unsaved changes"), open_schema, Engine(file_open),
-        "Open a .fw3d (or legacy .mosswood) scene inside the project. Needs confirmation when there are unsaved changes. Clears the undo history."),
-    tool!("file_save", "file", Action, false, None, empty, Engine(file_save),
-        "Save the scene to its current file. During play the edited scene from before Play is saved."),
-    tool!("file_save_as", "file", Action, false, Some("the target file exists and is not the open scene"), save_as_schema, Engine(file_save_as),
-        "Save the scene to a new .fw3d path inside the project and make it the current file. Needs confirmation to overwrite another existing file."),
-    tool!("history_undo", "history", Action, false, None, empty, Engine(history_undo),
-        "Undo the most recent scene edit (the user's or an AI tool's)."),
-    tool!("history_redo", "history", Action, false, None, empty, Engine(history_redo),
-        "Redo the most recently undone edit."),
-    tool!("history_list", "history", Read, false, None, empty, Engine(history_list),
-        "Undo step labels, most recent first, and the next redo label. AI edits are labelled \"AI: <tool>\"."),
-    tool!("play_start", "play", Action, false, None, play_schema, Engine(play_start),
-        "Start play mode: gameplay systems run on a copy of the scene and Stop restores it. Headless, seconds simulates that much time at 60 steps per second."),
-    tool!("play_stop", "play", Action, false, None, empty, Engine(play_stop),
-        "Stop play mode and restore the scene and camera from before Play."),
-    tool!("assets_list", "assets", Read, false, None, assets_schema, Engine(assets_list),
-        "Models embedded in the scene (ID, name, format, parts, triangles, placements). With files true, also model and texture files under the project's assets directory."),
-    tool!("docs_search", "docs", Read, false, None, docs_schema, Project(docs_search),
-        "Keyword search over the project's docs (docs/**/*.md, README.md, AGENTS.md). Returns ranked sections with path, heading, line and a snippet."),
-    tool!("project_inspect", "project", Read, false, None, inspect_schema, Project(project_inspect),
-        "Package name and version, Rust modules with line counts and their first doc line, and a size-annotated file tree (target and hidden directories skipped)."),
-    tool!("log_read", "project", Read, false, None, log_schema, Project(log_read),
-        "The most recent entries of the AI operation log (.framework3d/ai-log.jsonl)."),
-    tool!("viewport_capture", "viewport", Action, false, None, capture_schema, Engine(viewport_capture),
-        "Save a PNG of the viewport inside the project. Live: the last presented editor frame. Headless: renders the scene by running the engine with --capture (opens a window briefly)."),
-    tool!("build_run", "build", Action, true, None, build_schema, Project(build_run),
-        "Run `cargo build --locked` in the project and return a summary (status, errors, warning count, output tail). Runs build scripts, so it needs confirmation."),
-    tool!("test_run", "build", Action, true, None, test_schema, Project(test_run),
-        "Run `cargo test --locked` (optionally filtered) in the project and return a summary (status, test results, failures, output tail). Runs project code, so it needs confirmation."),
+    tool!(
+        "scene_info",
+        "scene",
+        Read,
+        false,
+        None,
+        empty,
+        Engine(scene_info),
+        "Summary of the open scene: name, file, unsaved changes, entity and asset counts, sun, atmosphere, play state and undo history."
+    ),
+    tool!(
+        "scene_list_entities",
+        "scene",
+        Read,
+        false,
+        None,
+        list_schema,
+        Engine(scene_list_entities),
+        "List entities (id, parent, name, mesh, component keys, hidden, locked) in scene order. Filter by parent (null for roots) and page with offset and limit."
+    ),
+    tool!(
+        "scene_get_entity",
+        "scene",
+        Read,
+        false,
+        None,
+        id_only,
+        Engine(scene_get_entity),
+        "Everything about one entity: local transform, material, mesh, components, flags, world position, effective visibility and lock, and child IDs."
+    ),
+    tool!(
+        "scene_find",
+        "scene",
+        Read,
+        false,
+        None,
+        find_schema,
+        Engine(scene_find),
+        "Find entities by case-insensitive name substring, component key and/or mesh kind. All given filters must match."
+    ),
+    tool!(
+        "entity_create",
+        "entity",
+        Edit,
+        false,
+        None,
+        create_schema,
+        Engine(entity_create),
+        "Create an entity, optionally under a parent, with a mesh, transform, material, components and flags. Returns the new ID."
+    ),
+    tool!(
+        "entity_update",
+        "entity",
+        Edit,
+        false,
+        Some("removing components"),
+        update_schema,
+        Engine(entity_update),
+        "Change an entity with a JSON merge patch (RFC 7396) over name, transform, material, mesh, components, hidden and locked. Objects merge, null removes a component. Moving a locked entity needs \"locked\": false in the same patch."
+    ),
+    tool!(
+        "entity_delete",
+        "entity",
+        Edit,
+        true,
+        None,
+        id_only,
+        Engine(entity_delete),
+        "Delete an entity and all of its descendants. Destructive: needs confirmation. Undo restores it."
+    ),
+    tool!(
+        "entity_duplicate",
+        "entity",
+        Edit,
+        false,
+        None,
+        id_only,
+        Engine(entity_duplicate),
+        "Copy an entity and its descendants next to the original with fresh IDs. Returns the copy's root ID."
+    ),
+    tool!(
+        "entity_reparent",
+        "entity",
+        Edit,
+        false,
+        None,
+        reparent_schema,
+        Engine(entity_reparent),
+        "Move an entity under another parent, or to the root with parent null. keep_world (default true) keeps its world placement."
+    ),
+    tool!(
+        "component_types",
+        "component",
+        Read,
+        false,
+        None,
+        empty,
+        Project(component_types),
+        "Every registered component type with its key, label, description and default data."
+    ),
+    tool!(
+        "component_set",
+        "component",
+        Edit,
+        false,
+        None,
+        component_set_schema,
+        Engine(component_set),
+        "Add or replace a component on an entity. Without data the type's default is used. With merge true, data is merge-patched over the current value. Data is validated by the owning subsystem."
+    ),
+    tool!(
+        "component_remove",
+        "component",
+        Edit,
+        true,
+        None,
+        component_key_schema,
+        Engine(component_remove),
+        "Remove a component from an entity."
+    ),
+    tool!(
+        "lighting_get",
+        "lighting",
+        Read,
+        false,
+        None,
+        empty,
+        Engine(lighting_get),
+        "The directional sun (azimuth, elevation, intensity) and atmosphere (fog density, sky haze, HDR panorama and its rotation)."
+    ),
+    tool!(
+        "lighting_set",
+        "lighting",
+        Edit,
+        false,
+        None,
+        lighting_schema,
+        Engine(lighting_set),
+        "Change sun and atmosphere fields. Omitted fields keep their value. Ranges match the editor sliders."
+    ),
+    tool!(
+        "graphics_get",
+        "graphics",
+        Read,
+        false,
+        None,
+        empty,
+        Engine(graphics_get),
+        "The editor's graphics settings (anti-aliasing, shadows, culling, LOD, resolution scale). Outside the editor this returns the defaults."
+    ),
+    tool!(
+        "graphics_set",
+        "graphics",
+        Action,
+        false,
+        None,
+        graphics_schema,
+        Engine(graphics_set),
+        "Change graphics settings in the running editor (use --live). Omitted fields keep their value. Not part of the scene or its undo history."
+    ),
+    tool!(
+        "file_new",
+        "file",
+        Action,
+        false,
+        Some("the scene has unsaved changes"),
+        new_schema,
+        Engine(file_new),
+        "Replace the open scene with an empty one. Needs confirmation when there are unsaved changes. Clears the undo history."
+    ),
+    tool!(
+        "file_open",
+        "file",
+        Action,
+        false,
+        Some("the scene has unsaved changes"),
+        open_schema,
+        Engine(file_open),
+        "Open a .fw3d (or legacy .mosswood) scene inside the project. Needs confirmation when there are unsaved changes. Clears the undo history."
+    ),
+    tool!(
+        "file_save",
+        "file",
+        Action,
+        false,
+        None,
+        empty,
+        Engine(file_save),
+        "Save the scene to its current file. During play the edited scene from before Play is saved."
+    ),
+    tool!(
+        "file_save_as",
+        "file",
+        Action,
+        false,
+        Some("the target file exists and is not the open scene"),
+        save_as_schema,
+        Engine(file_save_as),
+        "Save the scene to a new .fw3d path inside the project and make it the current file. Needs confirmation to overwrite another existing file."
+    ),
+    tool!(
+        "history_undo",
+        "history",
+        Action,
+        false,
+        None,
+        empty,
+        Engine(history_undo),
+        "Undo the most recent scene edit (the user's or an AI tool's)."
+    ),
+    tool!(
+        "history_redo",
+        "history",
+        Action,
+        false,
+        None,
+        empty,
+        Engine(history_redo),
+        "Redo the most recently undone edit."
+    ),
+    tool!(
+        "history_list",
+        "history",
+        Read,
+        false,
+        None,
+        empty,
+        Engine(history_list),
+        "Undo step labels, most recent first, and the next redo label. AI edits are labelled \"AI: <tool>\"."
+    ),
+    tool!(
+        "play_start",
+        "play",
+        Action,
+        false,
+        None,
+        play_schema,
+        Engine(play_start),
+        "Start play mode: gameplay systems run on a copy of the scene and Stop restores it. Headless, seconds simulates that much time at 60 steps per second."
+    ),
+    tool!(
+        "play_stop",
+        "play",
+        Action,
+        false,
+        None,
+        empty,
+        Engine(play_stop),
+        "Stop play mode and restore the scene and camera from before Play."
+    ),
+    tool!(
+        "assets_list",
+        "assets",
+        Read,
+        false,
+        None,
+        assets_schema,
+        Engine(assets_list),
+        "Models embedded in the scene (ID, name, format, parts, triangles, placements). With files true, also model and texture files under the project's assets directory."
+    ),
+    tool!(
+        "docs_search",
+        "docs",
+        Read,
+        false,
+        None,
+        docs_schema,
+        Project(docs_search),
+        "Keyword search over the project's docs (docs/**/*.md, README.md, AGENTS.md). Returns ranked sections with path, heading, line and a snippet."
+    ),
+    tool!(
+        "project_inspect",
+        "project",
+        Read,
+        false,
+        None,
+        inspect_schema,
+        Project(project_inspect),
+        "Package name and version, Rust modules with line counts and their first doc line, and a size-annotated file tree (target and hidden directories skipped)."
+    ),
+    tool!(
+        "log_read",
+        "project",
+        Read,
+        false,
+        None,
+        log_schema,
+        Project(log_read),
+        "The most recent entries of the AI operation log (.framework3d/ai-log.jsonl)."
+    ),
+    tool!(
+        "viewport_capture",
+        "viewport",
+        Action,
+        false,
+        Some("overwriting a PNG"),
+        capture_schema,
+        Engine(viewport_capture),
+        "Save a PNG of the viewport inside the project. Live: the last presented editor frame. Headless: renders the scene by running the engine with --capture (opens a window briefly)."
+    ),
+    tool!(
+        "build_run",
+        "build",
+        Action,
+        true,
+        None,
+        build_schema,
+        Project(build_run),
+        "Run `cargo build --locked` in the project and return a summary (status, errors, warning count, output tail). Runs build scripts, so it needs confirmation."
+    ),
+    tool!(
+        "test_run",
+        "build",
+        Action,
+        true,
+        None,
+        test_schema,
+        Project(test_run),
+        "Run `cargo test --locked` (optionally filtered) in the project and return a summary (status, test results, failures, output tail). Runs project code, so it needs confirmation."
+    ),
 ];
 
 fn list_schema() -> Value {
@@ -301,7 +557,10 @@ fn create_schema() -> Value {
 fn update_schema() -> Value {
     let mut patch = object(entity_fields(), &[]);
     patch["description"] = json!("JSON merge patch over the entity.");
-    object(json!({"id": id_property(), "patch": patch}), &["id", "patch"])
+    object(
+        json!({"id": id_property(), "patch": patch}),
+        &["id", "patch"],
+    )
 }
 
 fn reparent_schema() -> Value {
@@ -484,7 +743,7 @@ fn entity_id(input: &Value) -> Result<u32, String> {
     field::<u32>(input, "id")?.ok_or_else(|| "id is required".into())
 }
 
-fn get_entity<'s>(scene: &'s Scene, id: u32) -> Result<&'s Entity, String> {
+fn get_entity(scene: &Scene, id: u32) -> Result<&Entity, String> {
     scene
         .entity(id)
         .ok_or_else(|| format!("Entity {id} does not exist"))
@@ -523,7 +782,12 @@ fn summary(entity: &Entity) -> Value {
 
 fn details(scene: &Scene, entity: &Entity) -> Value {
     let mut value = to_json(entity);
-    let world = scene.world_matrix(entity.id).transform_point3(glam::Vec3::ZERO);
+    value["hidden"] = json!(entity.hidden);
+    value["locked"] = json!(entity.locked);
+    value["components"] = json!(entity.components);
+    let world = scene
+        .world_matrix(entity.id)
+        .transform_point3(glam::Vec3::ZERO);
     value["world_position"] = json!([world.x, world.y, world.z]);
     value["visible"] = json!(scene.is_visible(entity.id));
     value["effectively_locked"] = json!(scene.is_locked(entity.id));
@@ -567,7 +831,13 @@ fn check_entity(ctx: &EngineContext<'_>, entity: &Entity) -> Result<(), String> 
         ));
     }
     for key in entity.components.keys() {
-        if components::info(key).is_none() {
+        if components::info(key).is_none()
+            && ctx
+                .scene
+                .entity(entity.id)
+                .and_then(|old| old.components.get(key))
+                != entity.components.get(key)
+        {
             return Err(unknown_component(key));
         }
     }
@@ -594,7 +864,11 @@ fn patch_entity(ctx: &mut EngineContext<'_>, id: u32, patch: &Value) -> Result<(
         if ancestor_locked || (own && !unlocks) {
             return Err(format!(
                 "Entity {id} is locked{}. Unlock it first, or add \"locked\": false to the patch",
-                if ancestor_locked { " by an ancestor" } else { "" }
+                if ancestor_locked {
+                    " by an ancestor"
+                } else {
+                    ""
+                }
             ));
         }
     }
@@ -605,6 +879,13 @@ fn patch_entity(ctx: &mut EngineContext<'_>, id: u32, patch: &Value) -> Result<(
     if updated.id != id || updated.parent != entity.parent {
         return Err("Use entity_reparent to change the parent".into());
     }
+    if entity
+        .components
+        .keys()
+        .any(|key| !updated.components.contains_key(key))
+    {
+        require_confirm(ctx, "the patch removes components")?;
+    }
     check_entity(ctx, &updated)?;
     *ctx.scene
         .entity_mut(id)
@@ -613,19 +894,25 @@ fn patch_entity(ctx: &mut EngineContext<'_>, id: u32, patch: &Value) -> Result<(
 }
 
 fn now_stamp() -> String {
-    let seconds = SystemTime::now()
+    let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    security::iso_time(seconds).replace([':', '-'], "")
+        .unwrap_or_default();
+    format!(
+        "{}-{:09}",
+        security::iso_time(time.as_secs()).replace([':', '-'], ""),
+        time.subsec_nanos()
+    )
 }
 
 fn scene_file_path(root: &Path, path: &str) -> Result<PathBuf, String> {
-    let mut resolved = confine(root, path)?;
+    if path.trim().is_empty() {
+        return Err("The path is empty".into());
+    }
+    let mut resolved = PathBuf::from(path);
     if resolved.extension().is_none() {
         resolved.set_extension(crate::project::SCENE_EXTENSION);
     }
-    Ok(resolved)
+    confine(root, &resolved.to_string_lossy())
 }
 
 fn stop_play(ctx: &mut EngineContext<'_>) {
@@ -655,6 +942,9 @@ fn replace_scene(
     *ctx.baseline = ctx.scene.clone();
     *ctx.dirty = false;
     ctx.effects.push(Effect::SceneReplaced);
+    if ctx.scene.atmosphere.environment {
+        ctx.effects.push(Effect::AtmosphereChanged);
+    }
 }
 
 fn require_confirm(ctx: &EngineContext<'_>, situation: &str) -> Result<(), String> {
@@ -707,7 +997,8 @@ fn scene_list_entities(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
     let limit = field::<usize>(input, "limit")?.unwrap_or(200);
     let parent_filter = input
         .get("parent")
-        .map(|value| value.as_u64().map(|id| id as u32));
+        .map(|_| field::<u32>(input, "parent"))
+        .transpose()?;
     let matching: Vec<&Entity> = ctx
         .scene
         .entities
@@ -1004,7 +1295,9 @@ fn save_to(ctx: &mut EngineContext<'_>, path: PathBuf) -> Outcome {
     }
     *ctx.dirty = false;
     *ctx.scene_path = Some(path.clone());
-    Ok(json!({"path": display(&ctx.root, &path), "name": scene.name, "entities": scene.entities.len()}))
+    Ok(
+        json!({"path": display(&ctx.root, &path), "name": scene.name, "entities": scene.entities.len()}),
+    )
 }
 
 fn file_save(ctx: &mut EngineContext<'_>, _: &Value) -> Outcome {
@@ -1040,6 +1333,7 @@ fn history_step(ctx: &mut EngineContext<'_>, redo: bool) -> Outcome {
     if ctx.runtime.is_running() {
         return Err("Stop play mode (play_stop) before undoing or redoing".into());
     }
+    let atmosphere = ctx.scene.atmosphere;
     let label = if redo {
         ctx.history.redo(ctx.scene)
     } else {
@@ -1047,9 +1341,14 @@ fn history_step(ctx: &mut EngineContext<'_>, redo: bool) -> Outcome {
     };
     match label {
         Some(label) => {
+            if ctx.scene.atmosphere != atmosphere {
+                ctx.effects.push(Effect::AtmosphereChanged);
+            }
             *ctx.baseline = ctx.scene.clone();
             *ctx.dirty = true;
-            Ok(json!({"label": label, "next_undo": ctx.history.undo_label(), "next_redo": ctx.history.redo_label()}))
+            Ok(
+                json!({"label": label, "next_undo": ctx.history.undo_label(), "next_redo": ctx.history.redo_label()}),
+            )
         }
         None => Err(format!("Nothing to {}", if redo { "redo" } else { "undo" })),
     }
@@ -1076,6 +1375,10 @@ fn play_start(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
         return Err("seconds is for headless sessions; the editor simulates in real time".into());
     }
     let input_state = Input::default();
+    if ctx.runtime.state() == PlayState::Paused {
+        ctx.runtime.toggle_pause();
+        ctx.effects.push(Effect::PlayStarted);
+    }
     if !ctx.runtime.is_running() {
         let camera = *ctx.camera;
         ctx.runtime.play(World {
@@ -1144,7 +1447,7 @@ fn assets_list(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
         let mut files = Vec::new();
         collect_files(
             &ctx.root,
-            &ctx.root.join("assets"),
+            &confine(&ctx.root, "assets")?,
             &mut files,
             &["gltf", "glb", "obj", "hdr", "png", "jpg", "jpeg"],
             6,
@@ -1184,6 +1487,9 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<Value>, extensions: &[&s
             continue;
         }
         let path = entry.path();
+        if security::is_link(&entry.path()) {
+            continue;
+        }
         let Ok(kind) = entry.file_type() else {
             continue;
         };
@@ -1221,6 +1527,9 @@ fn tree(root: &Path, dir: &Path, depth: u32) -> (Value, u64, u64) {
         if hidden_or_skipped(&name) {
             continue;
         }
+        if security::is_link(&entry.path()) {
+            continue;
+        }
         let Ok(kind) = entry.file_type() else {
             continue;
         };
@@ -1228,7 +1537,8 @@ fn tree(root: &Path, dir: &Path, depth: u32) -> (Value, u64, u64) {
             let (sub, sub_bytes, sub_files) = tree(root, &entry.path(), depth.saturating_sub(1));
             bytes += sub_bytes;
             files += sub_files;
-            let mut node = json!({"name": format!("{name}/"), "bytes": sub_bytes, "files": sub_files});
+            let mut node =
+                json!({"name": format!("{name}/"), "bytes": sub_bytes, "files": sub_files});
             if depth > 0 {
                 node["children"] = sub;
             }
@@ -1254,23 +1564,27 @@ fn project_inspect(ctx: &ProjectContext, input: &Value) -> Outcome {
     if !base.is_dir() {
         return Err("path must be a directory inside the project".into());
     }
-    let manifest = fs::read_to_string(ctx.root.join("Cargo.toml")).unwrap_or_default();
+    let manifest = fs::read_to_string(confine(&ctx.root, "Cargo.toml")?).unwrap_or_default();
     let package_field = |key: &str| {
-        manifest
-            .lines()
-            .find_map(|line| {
-                let (name, value) = line.split_once('=')?;
-                (name.trim() == key).then(|| value.trim().trim_matches('"').to_owned())
-            })
+        manifest.lines().find_map(|line| {
+            let (name, value) = line.split_once('=')?;
+            (name.trim() == key).then(|| value.trim().trim_matches('"').to_owned())
+        })
     };
     let mut modules = Vec::new();
     let mut sources = Vec::new();
-    collect_files(&ctx.root, &ctx.root.join("src"), &mut sources, &["rs", "wgsl"], 6);
+    collect_files(
+        &ctx.root,
+        &confine(&ctx.root, "src")?,
+        &mut sources,
+        &["rs", "wgsl"],
+        6,
+    );
     for source in sources {
         let Some(path) = source["path"].as_str() else {
             continue;
         };
-        let text = fs::read_to_string(ctx.root.join(path)).unwrap_or_default();
+        let text = fs::read_to_string(confine(&ctx.root, path)?).unwrap_or_default();
         let doc = text
             .lines()
             .find_map(|line| line.trim_start().strip_prefix("//!").map(str::trim))
@@ -1303,15 +1617,40 @@ fn viewport_capture(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
     let requested = field::<String>(input, "path")?
         .unwrap_or_else(|| format!(".framework3d/captures/capture-{}.png", now_stamp()));
     let path = confine(&ctx.root, &requested)?;
-    if path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() != Some("png") {
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+        != Some("png")
+    {
         return Err("Captures are saved as .png files".into());
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
+    if path.exists() {
+        require_confirm(ctx, "the PNG already exists")?;
+    }
+    // Publish only complete images. Never follow a hard link or mistake a stale PNG for a new frame.
+    let output = tempfile::Builder::new()
+        .suffix(".png")
+        .tempfile_in(path.parent().ok_or("Missing capture directory")?)
+        .map_err(|error| error.to_string())?
+        .into_temp_path();
+    let overwrite = ctx.authorized;
+    let publish = |output: tempfile::TempPath| {
+        if overwrite {
+            output.persist(&path)
+        } else {
+            output.persist_noclobber(&path)
+        }
+        .map_err(|error| error.to_string())
+    };
     if let Some(capture) = ctx.capture.as_mut() {
         let image = capture()?;
-        image.save(&path).map_err(|error| error.to_string())?;
+        image.save(&output).map_err(|error| error.to_string())?;
+        publish(output)?;
         return Ok(json!({
             "path": display(&ctx.root, &path),
             "width": image.width(),
@@ -1324,16 +1663,17 @@ fn viewport_capture(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
     let height = field::<u32>(input, "height")?.unwrap_or(720);
     let frames = field::<u32>(input, "frames")?.unwrap_or(30);
     let view = field::<Vec<f32>>(input, "view")?;
-    let scratch = ctx.root.join(security::STATE_DIR).join("tmp");
+    let scratch = confine(&ctx.root, ".framework3d/tmp")?;
     fs::create_dir_all(&scratch).map_err(|error| error.to_string())?;
-    let scene_file = scratch.join("capture-scene.fw3d");
-    let scene = ctx.runtime.snapshot().unwrap_or(ctx.scene);
+    let temp = tempfile::tempdir_in(scratch).map_err(|error| error.to_string())?;
+    let scene_file = temp.path().join("capture-scene.fw3d");
+    let scene = &*ctx.scene;
     storage::save(&scene_file, scene, ctx.assets).map_err(|error| error.to_string())?;
     let mut args = vec![
         "--scene".to_owned(),
         scene_file.to_string_lossy().into_owned(),
         "--capture".to_owned(),
-        path.to_string_lossy().into_owned(),
+        output.to_string_lossy().into_owned(),
         "--capture-size".to_owned(),
         format!("{width}x{height}"),
         "--frames".to_owned(),
@@ -1341,20 +1681,26 @@ fn viewport_capture(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
     ];
     if let Some(view) = view {
         args.push("--view".into());
-        args.push(view.iter().map(f32::to_string).collect::<Vec<_>>().join(","));
+        args.push(
+            view.iter()
+                .map(f32::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        );
     }
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let run = process::run(&exe, &args, &ctx.root, 180);
-    let _ = fs::remove_file(&scene_file);
+    drop(temp);
     let run = run?;
-    if !run.success || !path.is_file() {
+    if !run.success || !output.is_file() {
         return Err(format!(
             "Capture failed ({}): {}",
             run.status,
             process::tail(&run.output, 15)
         ));
     }
-    let (w, h) = image::image_dimensions(&path).map_err(|error| error.to_string())?;
+    let (w, h) = image::image_dimensions(&output).map_err(|error| error.to_string())?;
+    publish(output)?;
     Ok(json!({
         "path": display(&ctx.root, &path),
         "width": w,
@@ -1364,7 +1710,7 @@ fn viewport_capture(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
 }
 
 fn cargo(ctx: &ProjectContext, input: &Value, test: bool) -> Outcome {
-    if !ctx.root.join("Cargo.toml").is_file() {
+    if !confine(&ctx.root, "Cargo.toml")?.is_file() {
         return Err("The project root has no Cargo.toml".into());
     }
     let mut args = vec![
@@ -1376,6 +1722,10 @@ fn cargo(ctx: &ProjectContext, input: &Value, test: bool) -> Outcome {
         args.push("--release".into());
     }
     if test && let Some(filter) = field::<String>(input, "filter")? {
+        args.push("--".into());
+        if filter.starts_with('-') {
+            return Err("Test filter must not start with a dash".into());
+        }
         args.push(filter);
     }
     let timeout = field::<u64>(input, "timeout_secs")?.unwrap_or(900);

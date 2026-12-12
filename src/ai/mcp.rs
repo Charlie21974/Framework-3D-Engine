@@ -50,7 +50,11 @@ pub fn serve(reader: impl BufRead, mut writer: impl Write, mut backend: Backend)
         }
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(message) => handle(&message, &mut backend),
-            Err(error) => Some(error_reply(Value::Null, -32700, &format!("Parse error: {error}"))),
+            Err(error) => Some(error_reply(
+                Value::Null,
+                -32700,
+                &format!("Parse error: {error}"),
+            )),
         };
         if let Some(reply) = reply {
             writeln!(writer, "{reply}")?;
@@ -61,18 +65,22 @@ pub fn serve(reader: impl BufRead, mut writer: impl Write, mut backend: Backend)
 }
 
 fn error_reply(id: Value, code: i64, message: &str) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": security::redact(message)}})
 }
 
 /// Handle one message. Notifications (no id) get no reply.
 pub fn handle(message: &Value, backend: &mut Backend) -> Option<Value> {
-    if message.is_array() {
-        return Some(error_reply(Value::Null, -32600, "Batches are not supported"));
+    if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Some(error_reply(Value::Null, -32600, "Invalid JSON-RPC version"));
     }
     let id = message.get("id").cloned();
     let Some(method) = message.get("method").and_then(Value::as_str) else {
         // A response from the client, or an invalid request.
-        return id.map(|id| error_reply(id, -32600, "Invalid request"));
+        return Some(error_reply(
+            id.unwrap_or(Value::Null),
+            -32600,
+            "Invalid request",
+        ));
     };
     let id = id?;
     let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -173,9 +181,19 @@ mod tests {
         )
         .unwrap();
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-        assert!(handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), &mut backend).is_none());
+        assert!(
+            handle(
+                &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                &mut backend
+            )
+            .is_none()
+        );
 
-        let list = handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), &mut backend).unwrap();
+        let list = handle(
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            &mut backend,
+        )
+        .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), registry().len());
         let delete = tools.iter().find(|t| t["name"] == "entity_delete").unwrap();
@@ -197,7 +215,11 @@ mod tests {
         .unwrap();
         assert_eq!(refused["result"]["isError"], true);
 
-        let unknown = handle(&json!({"jsonrpc": "2.0", "id": 5, "method": "nope"}), &mut backend).unwrap();
+        let unknown = handle(
+            &json!({"jsonrpc": "2.0", "id": 5, "method": "nope"}),
+            &mut backend,
+        )
+        .unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
         let bad_tool = handle(
             &json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "nope"}}),

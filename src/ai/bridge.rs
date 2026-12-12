@@ -20,7 +20,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use eframe::egui;
@@ -42,13 +42,8 @@ pub struct Call {
     pub tool: String,
     pub input: Value,
     pub source: Source,
+    expires: Instant,
     reply: Sender<Outcome>,
-}
-
-impl Call {
-    pub fn respond(self, outcome: Outcome) {
-        let _ = self.reply.send(outcome);
-    }
 }
 
 /// Where the bridge's port and token are published.
@@ -119,7 +114,10 @@ impl Bridge {
             "root": root.to_string_lossy(),
             "version": env!("CARGO_PKG_VERSION"),
         });
-        fs::write(&file, serde_json::to_vec_pretty(&info)?)?;
+        let mut publication =
+            tempfile::NamedTempFile::new_in(file.parent().unwrap_or(Path::new(".")))?;
+        publication.write_all(&serde_json::to_vec_pretty(&info)?)?;
+        publication.persist(&file)?;
         let (sender, calls) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let shared = (token.clone(), root, Arc::clone(&stop));
@@ -180,8 +178,16 @@ fn connection(
     wake: Option<&egui::Context>,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut line = String::new();
     BufReader::new((&stream).take(MAX_REQUEST)).read_line(&mut line)?;
+    if !line.ends_with('\n') {
+        return writeln!(
+            &stream,
+            "{}",
+            json!({"ok":false,"error":"Incomplete or oversized bridge request"})
+        );
+    }
     let reply = match serde_json::from_str::<Value>(&line) {
         Err(error) => json!({"ok": false, "error": format!("Invalid request: {error}")}),
         Ok(request) => {
@@ -220,6 +226,7 @@ fn answer(
             input,
             source,
             reply,
+            expires: Instant::now() + UI_TIMEOUT,
         };
         if sender.send(call).is_err() {
             Err("The editor is shutting down".into())
@@ -251,11 +258,7 @@ fn read_info() -> Result<Value, String> {
 
 /// The running editor's project root.
 pub fn live_root() -> Option<PathBuf> {
-    read_info()
-        .ok()?
-        .get("root")?
-        .as_str()
-        .map(PathBuf::from)
+    read_info().ok()?.get("root")?.as_str().map(PathBuf::from)
 }
 
 fn request(message: &Value) -> Outcome {
@@ -267,8 +270,9 @@ fn request(message: &Value) -> Outcome {
     let token = info["token"].as_str().ok_or("bridge.json has no token")?;
     let mut message = message.clone();
     message["token"] = json!(token);
-    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
-        .map_err(|error| format!("Could not reach the editor on port {port}: {error}. Is it still running?"))?;
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map_err(|error| {
+        format!("Could not reach the editor on port {port}: {error}. Is it still running?")
+    })?;
     stream
         .set_read_timeout(Some(CLIENT_TIMEOUT))
         .map_err(|error| error.to_string())?;
@@ -282,7 +286,10 @@ fn request(message: &Value) -> Outcome {
     if reply["ok"] == true {
         Ok(reply.get("result").cloned().unwrap_or(Value::Null))
     } else {
-        Err(reply["error"].as_str().unwrap_or("Unknown error").to_owned())
+        Err(reply["error"]
+            .as_str()
+            .unwrap_or("Unknown error")
+            .to_owned())
     }
 }
 
@@ -333,7 +340,12 @@ impl Live {
             input,
             source,
             reply,
+            expires,
         } = call;
+        if Instant::now() >= expires {
+            let _ = reply.send(Err("Bridge call expired in the editor queue".into()));
+            return;
+        }
         let _ = reply.send(dispatch(ctx, &tool, input, source));
         self.panel.refresh(true);
     }
@@ -368,22 +380,27 @@ mod tests {
             serde_json::from_str(&line).unwrap()
         };
 
-        let stream = send(json!({"token": token, "tool": "entity_create", "input": {"name": "Lamp"}, "source": "cli"}));
-        let call = loop {
-            if let Some(call) = bridge.poll().pop() {
-                break call;
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
+        let stream = send(
+            json!({"token": token, "tool": "entity_create", "input": {"name": "Lamp"}, "source": "cli"}),
+        );
+        let call = bridge.calls.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(call.source, Source::Cli);
-        let outcome = session.call(&call.tool, call.input.clone(), call.source);
-        call.respond(outcome);
+        let mut live = Live {
+            root: root.clone(),
+            panel: AiPanel::new(root.clone(), Ok(bridge.port())),
+            bridge: None,
+        };
+        let mut context = session.context();
+        context.live = true;
+        live.serve(&mut context, call);
         let reply = read(stream);
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(session.history.undo_label(), Some("AI: entity_create"));
 
         // Project tools are answered on the connection thread.
-        let reply = read(send(json!({"token": token, "tool": "docs_search", "input": {"query": "x"}})));
+        let reply = read(send(
+            json!({"token": token, "tool": "docs_search", "input": {"query": "x"}}),
+        ));
         assert_eq!(reply["ok"], true, "{reply}");
 
         let reply = read(send(json!({"token": "wrong", "tool": "scene_info"})));

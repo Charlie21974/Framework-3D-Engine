@@ -36,13 +36,17 @@ pub struct Permissions {
 impl Permissions {
     /// A missing file allows nothing extra. A malformed file fails closed.
     pub fn load(root: &Path) -> Result<Self, String> {
-        let path = root.join(STATE_DIR).join(PERMISSIONS_FILE);
+        let path = confine(root, &format!("{STATE_DIR}/{PERMISSIONS_FILE}"))?;
         match fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str(&text).map_err(|error| {
-                format!("{STATE_DIR}/{PERMISSIONS_FILE} is invalid, so every tool is blocked: {error}")
+                format!(
+                    "{STATE_DIR}/{PERMISSIONS_FILE} is invalid, so every tool is blocked: {error}"
+                )
             }),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(format!("Could not read {STATE_DIR}/{PERMISSIONS_FILE}: {error}")),
+            Err(error) => Err(format!(
+                "Could not read {STATE_DIR}/{PERMISSIONS_FILE}: {error}"
+            )),
         }
     }
 
@@ -77,6 +81,13 @@ pub fn confine(root: &Path, path: &str) -> Result<PathBuf, String> {
     {
         return Err(format!("{path}: '..' is not allowed in tool paths"));
     }
+    #[cfg(windows)]
+    if candidate
+        .components()
+        .any(|part| matches!(part, Component::Normal(name) if name.to_string_lossy().contains(':')))
+    {
+        return Err("Alternate data streams are not allowed in tool paths".into());
+    }
     let joined = if candidate.is_absolute() {
         candidate.to_path_buf()
     } else {
@@ -85,7 +96,10 @@ pub fn confine(root: &Path, path: &str) -> Result<PathBuf, String> {
     // Canonicalize the deepest existing ancestor, then append the parts that don't exist yet.
     let mut existing = joined.as_path();
     let mut rest = Vec::new();
-    while !existing.exists() {
+    while !existing.try_exists().map_err(|error| error.to_string())? {
+        if fs::symlink_metadata(existing).is_ok() {
+            return Err(format!("{path}: dangling link"));
+        }
         let name = existing
             .file_name()
             .ok_or_else(|| format!("{path} is not a valid path"))?;
@@ -106,6 +120,21 @@ pub fn confine(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
+/// Skip links during recursive walks, including Windows junctions.
+pub fn is_link(path: &Path) -> bool {
+    let Ok(meta) = path.symlink_metadata() else {
+        return true;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    meta.is_symlink()
+}
+
 /// A path for output: relative to the root with forward slashes when inside it.
 pub fn display(root: &Path, path: &Path) -> String {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
@@ -118,9 +147,27 @@ pub fn display(root: &Path, path: &Path) -> String {
 
 /// Prefixes of well-known credential formats.
 const TOKEN_PREFIXES: &[&str] = &[
-    "sk-", "sk_live_", "sk_test_", "rk_live_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
-    "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxa-", "xoxs-", "AKIA", "ASIA", "AIza", "hf_",
-    "npm_", "pypi-",
+    "sk-",
+    "sk_live_",
+    "sk_test_",
+    "rk_live_",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "xoxs-",
+    "AKIA",
+    "ASIA",
+    "AIza",
+    "hf_",
+    "npm_",
+    "pypi-",
 ];
 /// Names whose assigned value is treated as a secret (`name: value`, `name=value`).
 const SECRET_NAMES: &[&str] = &[
@@ -241,20 +288,40 @@ fn redact_assignments(text: &str) -> String {
             i = j.max(i + 1);
             continue;
         }
-        while j < bytes.len() && matches!(bytes[j], b'"' | b'\'' | b' ' | b'\t') {
+        while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
             j += 1;
         }
-        if lower[j..].starts_with("bearer ") {
-            j += 7;
+        let quote = bytes.get(j).copied().filter(|b| matches!(b, b'"' | b'\''));
+        if quote.is_some() {
+            j += 1;
+        }
+        if lower[j..].starts_with("bearer ") || lower[j..].starts_with("basic ") {
+            j += if lower[j..].starts_with("basic ") {
+                6
+            } else {
+                7
+            };
+            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+                j += 1;
+            }
         }
         let start = j;
-        while j < bytes.len()
-            && !bytes[j].is_ascii_whitespace()
-            && !matches!(bytes[j], b'"' | b'\'' | b',' | b';' | b'}' | b'&' | b')')
-        {
-            j += 1;
+        if let Some(quote) = quote {
+            while j < bytes.len() && bytes[j] != quote {
+                if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                    j += 1;
+                }
+                j += 1;
+            }
+        } else {
+            while j < bytes.len()
+                && !bytes[j].is_ascii_whitespace()
+                && !matches!(bytes[j], b'"' | b'\'' | b',' | b';' | b'}' | b'&' | b')')
+            {
+                j += 1;
+            }
         }
-        if j - start >= 8 && text.is_char_boundary(start) && text.is_char_boundary(j) {
+        if j > start && !lower[i..].starts_with("token_count") {
             out.push_str(&text[copied..start]);
             out.push_str(MASK);
             copied = j;
@@ -272,7 +339,20 @@ pub fn redact_value(value: Value) -> Value {
         Value::Array(items) => Value::Array(items.into_iter().map(redact_value).collect()),
         Value::Object(map) => Value::Object(
             map.into_iter()
-                .map(|(key, value)| (key, redact_value(value)))
+                .map(|(key, value)| {
+                    let lower = key.to_ascii_lowercase();
+                    let secret = SECRET_NAMES
+                        .iter()
+                        .any(|name| lower == *name || lower.ends_with(&format!("_{name}")));
+                    (
+                        redact(&key),
+                        if secret {
+                            json!(MASK)
+                        } else {
+                            redact_value(value)
+                        },
+                    )
+                })
                 .collect(),
         ),
         other => other,
@@ -326,36 +406,42 @@ pub fn log_call(
     outcome: &Outcome,
     elapsed: Duration,
 ) -> std::io::Result<()> {
-    let directory = root.join(STATE_DIR);
-    fs::create_dir_all(&directory)?;
+    let path = confine(root, &format!("{STATE_DIR}/{LOG_FILE}")).map_err(std::io::Error::other)?;
+    fs::create_dir_all(
+        path.parent()
+            .ok_or_else(|| std::io::Error::other("Missing log directory"))?,
+    )?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let input = redact(&clip(input.to_string()));
+    let input = clip(redact_value(input.clone()).to_string());
     let line = json!({
         "time": iso_time(now),
         "unix": now,
         "source": source.as_str(),
-        "tool": tool,
+        "tool": redact(tool),
         "input": input,
         "ok": outcome.is_ok(),
         "summary": redact(&summarize(outcome)),
         "ms": elapsed.as_millis() as u64,
     });
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(directory.join(LOG_FILE))?;
-    writeln!(file, "{line}")
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    file.write_all(format!("{line}\n").as_bytes())
 }
 
 /// The last `limit` log records, oldest first.
 pub fn read_log(root: &Path, limit: usize) -> Vec<Value> {
-    let Ok(text) = fs::read_to_string(root.join(STATE_DIR).join(LOG_FILE)) else {
+    let Ok(path) = confine(root, &format!("{STATE_DIR}/{LOG_FILE}")) else {
         return Vec::new();
     };
-    let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
     lines[lines.len().saturating_sub(limit)..]
         .iter()
         .filter_map(|line| serde_json::from_str(line).ok())
@@ -394,10 +480,24 @@ mod tests {
             ("key sk-abcdefghijklmnopqrstuvwx end", "key [REDACTED] end"),
             ("ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123", "[REDACTED]"),
             ("AKIAABCDEFGHIJKLMNOP", "[REDACTED]"),
-            ("OPENAI_API_KEY=abcd1234efgh5678", "OPENAI_API_KEY=[REDACTED]"),
-            (r#"{"token": "abcdefgh12345"}"#, r#"{"token": "[REDACTED]"}"#),
-            ("Authorization: Bearer abc.def.ghi.jkl", "Authorization: Bearer [REDACTED]"),
+            (
+                "OPENAI_API_KEY=abcd1234efgh5678",
+                "OPENAI_API_KEY=[REDACTED]",
+            ),
+            (
+                r#"{"token": "abcdefgh12345"}"#,
+                r#"{"token": "[REDACTED]"}"#,
+            ),
+            (
+                "Authorization: Bearer abc.def.ghi.jkl",
+                "Authorization: Bearer [REDACTED]",
+            ),
             ("password = hunter2hunter2", "password = [REDACTED]"),
+            ("password='two words'", "password='[REDACTED]'"),
+            (
+                "Authorization: Basic abc",
+                "Authorization: Basic [REDACTED]",
+            ),
             (
                 "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----\nb",
                 "a\n[REDACTED]\nb",
@@ -426,6 +526,8 @@ mod tests {
         let inside = confine(root, "scenes/new.fw3d").unwrap();
         assert!(inside.starts_with(root.canonicalize().unwrap()));
         assert!(confine(root, "not/yet/there.fw3d").is_ok());
+        #[cfg(windows)]
+        assert!(confine(root, "scene.fw3d:stream.fw3d").is_err());
         for bad in ["../escape.fw3d", "scenes/../../x", ""] {
             assert!(confine(root, bad).is_err(), "{bad}");
         }

@@ -134,6 +134,7 @@ impl FrameworkEngine {
             graphics: launch.settings,
             resolution: Resolution::default(),
             asset_pack: find_asset_pack(),
+            ai: ai::Live::start(&cc.egui_ctx, launch.capture.is_none() && !launch.benchmark),
             capture: launch.capture,
             captured_frames: 0,
             history: History::default(),
@@ -142,10 +143,6 @@ impl FrameworkEngine {
             input: Input::default(),
             play_camera: None,
             last_tick: None,
-            ai: ai::Live::start(
-                &cc.egui_ctx,
-                launch.capture.is_none() && !launch.benchmark,
-            ),
         };
         app.baseline = app.scene.clone();
         let default_scene = !launch.benchmark

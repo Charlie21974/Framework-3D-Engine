@@ -31,8 +31,14 @@ pub fn run(program: &Path, args: &[String], dir: &Path, timeout_secs: u64) -> Re
         .spawn()
         .map_err(|error| format!("Could not start {}: {error}", program.display()))?;
     let readers: Vec<_> = [
-        child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-        child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
     ]
     .into_iter()
     .flatten()
@@ -57,8 +63,10 @@ pub fn run(program: &Path, args: &[String], dir: &Path, timeout_secs: u64) -> Re
             Err(error) => return Err(error.to_string()),
         }
     };
+    // Descendants may still hold the pipes after the direct child has timed out.
     let output = readers
         .into_iter()
+        .filter(|reader| status.is_some() || reader.is_finished())
         .filter_map(|reader| reader.join().ok())
         .collect::<Vec<_>>()
         .join("\n");
@@ -87,7 +95,9 @@ pub fn summarize_cargo(args: &[String], run: &Run, test: bool) -> Value {
     let errors: Vec<&str> = lines
         .iter()
         .copied()
-        .filter(|line| line.contains("error[") || line.contains(": error") || line.starts_with("error"))
+        .filter(|line| {
+            line.contains("error[") || line.contains(": error") || line.starts_with("error")
+        })
         .take(20)
         .collect();
     let warnings = lines

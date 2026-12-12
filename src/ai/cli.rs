@@ -86,7 +86,7 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Option<i32> {
         _ => unreachable!("checked above"),
     };
     Some(result.unwrap_or_else(|error| {
-        eprintln!("{error}\n\n{USAGE}");
+        eprintln!("{}\n\n{USAGE}", security::redact(&error));
         2
     }))
 }
@@ -116,18 +116,8 @@ fn project_root(options: &Options) -> Result<PathBuf, String> {
             .canonicalize()
             .map_err(|error| format!("--project {}: {error}", project.display()));
     }
-    let start = match &options.scene {
-        Some(scene) => absolute(scene)?
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default(),
-        None => std::env::current_dir().map_err(|error| error.to_string())?,
-    };
-    let start = start
-        .ancestors()
-        .find(|dir| dir.is_dir())
-        .map(Path::to_path_buf)
-        .unwrap_or(start);
+    // A caller-supplied scene must never redefine the permission boundary.
+    let start = std::env::current_dir().map_err(|error| error.to_string())?;
     Ok(find_root(&start))
 }
 
@@ -136,8 +126,11 @@ fn read_input(options: &Options) -> Result<Value, String> {
         None => json!({}),
         Some(text) => {
             let text = match text.strip_prefix('@') {
-                Some(file) => std::fs::read_to_string(file)
-                    .map_err(|error| format!("--input @{file}: {error}"))?,
+                Some(file) => std::fs::read_to_string(security::confine(
+                    &project_root(options)?,
+                    &absolute(file)?.to_string_lossy(),
+                )?)
+                .map_err(|error| format!("--input @{file}: {error}"))?,
                 None => text.to_owned(),
             };
             serde_json::from_str(&text).map_err(|error| format!("--input is not JSON: {error}"))?
@@ -162,7 +155,9 @@ fn run_tool(options: Options) -> Result<i32, String> {
     } else {
         let root = project_root(&options)?;
         let scene = options.scene.as_deref().map(absolute).transpose()?;
-        let scene = scene.as_ref().map(|path| path.to_string_lossy().into_owned());
+        let scene = scene
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned());
         let mut session = Session::open(&root, scene.as_deref())?;
         let outcome = session.call(&name, input, Source::Cli);
         let saved = if outcome.is_ok() {
@@ -178,7 +173,7 @@ fn run_tool(options: Options) -> Result<i32, String> {
         Err(error) => json!({"ok": false, "error": error}),
     };
     if let Some(saved) = saved {
-        report["saved"] = json!(saved);
+        report["saved"] = json!(security::redact(&saved));
     }
     print_json(&report);
     Ok(if ok { 0 } else { 1 })
@@ -190,7 +185,9 @@ fn run_mcp(options: Options) -> Result<i32, String> {
     } else {
         let root = project_root(&options)?;
         let scene = options.scene.as_deref().map(absolute).transpose()?;
-        let scene = scene.as_ref().map(|path| path.to_string_lossy().into_owned());
+        let scene = scene
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned());
         mcp::Backend::Headless(Box::new(Session::open(&root, scene.as_deref())?))
     };
     let stdin = io::stdin().lock();

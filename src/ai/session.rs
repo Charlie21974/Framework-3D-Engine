@@ -47,6 +47,15 @@ impl Session {
         };
         if let Some(text) = scene {
             let path = security::confine(&session.root, text)?;
+            if !matches!(
+                path.extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("fw3d" | "mosswood")
+            ) {
+                return Err("Expected a .fw3d or .mosswood scene".into());
+            }
             if path.exists() {
                 let (scene, assets) = storage::load(&path)
                     .map_err(|error| format!("Could not open {text}: {error}"))?;
@@ -62,7 +71,11 @@ impl Session {
     }
 
     pub fn call(&mut self, name: &str, input: Value, source: Source) -> Outcome {
-        let mut ctx = EngineContext {
+        dispatch(&mut self.context(), name, input, source)
+    }
+
+    pub(super) fn context(&mut self) -> EngineContext<'_> {
+        EngineContext {
             scene: &mut self.scene,
             assets: &mut self.assets,
             history: &mut self.history,
@@ -80,8 +93,7 @@ impl Session {
             asset_check: None,
             effects: Vec::new(),
             authorized: false,
-        };
-        dispatch(&mut ctx, name, input, source)
+        }
     }
 
     /// Stop play mode, restoring the edited scene.
@@ -94,10 +106,14 @@ impl Session {
         self.stop_play();
         match (&self.scene_path, self.dirty) {
             (Some(path), true) => {
-                storage::save(path, &self.scene, &self.assets)
+                let path = security::confine(&self.root, &path.to_string_lossy())?;
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                storage::save(&path, &self.scene, &self.assets)
                     .map_err(|error| format!("Could not save {}: {error}", path.display()))?;
                 self.dirty = false;
-                Ok(Some(path.clone()))
+                Ok(Some(path))
             }
             _ => Ok(None),
         }

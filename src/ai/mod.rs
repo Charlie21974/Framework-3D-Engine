@@ -10,11 +10,14 @@ pub mod bridge;
 pub mod cli;
 pub mod docs;
 pub mod mcp;
+#[allow(dead_code, reason = "AI dock is mounted by the editor-ui branch")]
 pub mod panel;
 mod process;
 pub mod schema;
 pub mod security;
 pub mod session;
+#[cfg(test)]
+mod tests;
 pub mod tools;
 
 use std::{
@@ -40,7 +43,7 @@ pub enum Source {
     Cli,
     Mcp,
     Bridge,
-    #[cfg_attr(not(test), allow(dead_code, reason = "used by unit tests"))]
+    #[cfg(test)]
     Test,
 }
 
@@ -50,6 +53,7 @@ impl Source {
             Self::Cli => "cli",
             Self::Mcp => "mcp",
             Self::Bridge => "bridge",
+            #[cfg(test)]
             Self::Test => "test",
         }
     }
@@ -112,8 +116,6 @@ pub struct EngineContext<'a> {
 /// Context for tools that only need the project directory (docs, build, inspection).
 pub struct ProjectContext {
     pub root: PathBuf,
-    #[allow(dead_code, reason = "kept for project tools with conditional confirmation")]
-    pub authorized: bool,
 }
 
 pub type Outcome = Result<Value, String>;
@@ -121,28 +123,25 @@ pub type Outcome = Result<Value, String>;
 /// Run a tool against engine state, with every security check and the operation log.
 pub fn dispatch(ctx: &mut EngineContext<'_>, name: &str, input: Value, source: Source) -> Outcome {
     let root = ctx.root.clone();
-    run(&root, name, input, source, |tool, input, authorized| {
-        match tool.handler {
+    run(
+        &root,
+        name,
+        input,
+        source,
+        |tool, input, authorized| match tool.handler {
             Handler::Engine(handler) => engine_call(ctx, tool, handler, input, authorized),
-            Handler::Project(handler) => handler(
-                &ProjectContext {
-                    root: root.clone(),
-                    authorized,
-                },
-                input,
-            ),
-        }
-    })
+            Handler::Project(handler) => handler(&ProjectContext { root: root.clone() }, input),
+        },
+    )
 }
 
 /// Run a tool that needs no scene. Engine tools are refused.
 pub fn dispatch_project(root: &Path, name: &str, input: Value, source: Source) -> Outcome {
-    run(root, name, input, source, |tool, input, authorized| {
+    run(root, name, input, source, |tool, input, _| {
         match tool.handler {
             Handler::Project(handler) => handler(
                 &ProjectContext {
                     root: root.to_path_buf(),
-                    authorized,
                 },
                 input,
             ),
@@ -175,9 +174,7 @@ fn run(
         })?;
         let permissions = security::Permissions::load(root)?;
         if permissions.denies(tool) {
-            return Err(format!(
-                "{name} is denied by .framework3d/permissions.json"
-            ));
+            return Err(format!("{name} is denied by .framework3d/permissions.json"));
         }
         schema::validate(&tool.input_schema(), &input)?;
         let confirmed = input.get("confirm") == Some(&Value::Bool(true));

@@ -19,9 +19,7 @@ fn type_matches(name: &str, value: &Value) -> bool {
         "null" => value.is_null(),
         "number" => value.is_number(),
         "integer" => {
-            value.is_i64()
-                || value.is_u64()
-                || value.as_f64().is_some_and(|n| n.fract() == 0.0)
+            value.is_i64() || value.is_u64() || value.as_f64().is_some_and(|n| n.fract() == 0.0)
         }
         _ => true,
     }
@@ -48,12 +46,12 @@ fn check(schema: &Value, value: &Value, path: &str) -> Result<(), String> {
         Value::Number(number) => {
             let n = number.as_f64().unwrap_or(f64::NAN);
             if let Some(min) = schema.get("minimum").and_then(Value::as_f64)
-                && !(n >= min)
+                && n < min
             {
                 return Err(format!("{path} must be at least {min}"));
             }
             if let Some(max) = schema.get("maximum").and_then(Value::as_f64)
-                && !(n <= max)
+                && n > max
             {
                 return Err(format!("{path} must be at most {max}"));
             }
