@@ -19,10 +19,12 @@ use eframe::{
 use super::{
     canvas::{Canvas, Diagnostics, auto_layout},
     compile::{CompileError, CompileOptions, CompiledMaterial, compile},
+    component,
     graph::{EXTENSION, Endpoint, MaterialGraph, NodeId, NodeKind},
     preview::{MaterialPreview, PREVIEW_MATERIAL_GROUP},
     samples,
 };
+use crate::scene::Scene;
 use crate::ui::{
     icons::{self, Icon},
     theme,
@@ -717,13 +719,22 @@ impl MaterialEditor {
     // -- UI ---------------------------------------------------------------------------
 
     /// Draw the panel. `project` is the project folder; graphs live in its `materials/`.
-    pub fn ui(&mut self, ui: &mut Ui, project: &Path) {
+    /// Returns true when the scene changed (Assign to selection or Clear), so the caller
+    /// records one undo step.
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        project: &Path,
+        scene: &mut Scene,
+        selected: Option<u32>,
+    ) -> bool {
         self.sync_project(project);
         if self.scanned.is_none_or(|at| at.elapsed() > RESCAN) {
             self.rescan();
         }
         ui.ctx().request_repaint_after(RESCAN);
         self.toolbar_ui(ui);
+        let scene_changed = self.assign_ui(ui, scene, selected);
         self.confirm_ui(ui);
         ui.add_space(theme::SPACE_XS);
 
@@ -755,6 +766,112 @@ impl MaterialEditor {
             self.gesture = false;
         }
         self.update_preview(ui.ctx());
+        scene_changed
+    }
+
+    /// The project-relative path ("materials/a/b.fwmat") that Assign would store, or why
+    /// it cannot be assigned right now.
+    pub fn assignable_path(&self) -> Result<String, &'static str> {
+        match (&self.name, &self.path, &self.project) {
+            (Some(name), Some(_), Some(_)) if !self.is_dirty() => {
+                Ok(format!("{MATERIALS_DIR}/{}", name.replace('\\', "/")))
+            }
+            _ => Err("Save the graph first"),
+        }
+    }
+
+    /// Why `selected` cannot take a graph material, if it cannot.
+    fn selection_problem(scene: &Scene, selected: Option<u32>) -> Result<u32, &'static str> {
+        let id = selected
+            .filter(|id| scene.entity(*id).is_some_and(|e| e.mesh.is_some()))
+            .ok_or("Select a mesh")?;
+        if scene.is_locked(id) {
+            return Err("Selection is locked");
+        }
+        Ok(id)
+    }
+
+    /// Why Assign to selection is unavailable, or the path it would store.
+    pub fn assign_check(
+        &self,
+        scene: &Scene,
+        selected: Option<u32>,
+    ) -> Result<(u32, String), &'static str> {
+        let path = self.assignable_path()?;
+        let id = Self::selection_problem(scene, selected)?;
+        Ok((id, path))
+    }
+
+    /// Set the open, saved graph as the selected mesh's graph material.
+    pub fn assign_to_selection(
+        &self,
+        scene: &mut Scene,
+        selected: Option<u32>,
+    ) -> Result<(), &'static str> {
+        let (id, path) = self.assign_check(scene, selected)?;
+        let entity = scene.entity_mut(id).ok_or("Select a mesh")?;
+        entity.components.insert(
+            component::KEY.to_owned(),
+            serde_json::json!({ "path": path }),
+        );
+        Ok(())
+    }
+
+    /// Remove the selection's graph material. True when something was removed.
+    pub fn clear_selection(scene: &mut Scene, selected: Option<u32>) -> bool {
+        let Ok(id) = Self::selection_problem(scene, selected) else {
+            return false;
+        };
+        scene
+            .entity_mut(id)
+            .is_some_and(|entity| entity.components.remove(component::KEY).is_some())
+    }
+
+    /// The graph path the selected entity currently uses, if any.
+    pub fn selection_graph(scene: &Scene, selected: Option<u32>) -> Option<String> {
+        let entity = scene.entity(selected?)?;
+        let data = entity
+            .component::<component::GraphMaterial>(component::KEY)?
+            .ok()?;
+        (!data.path.is_empty()).then_some(data.path)
+    }
+
+    fn assign_ui(&mut self, ui: &mut Ui, scene: &mut Scene, selected: Option<u32>) -> bool {
+        let mut changed = false;
+        let check = self.assign_check(scene, selected);
+        ui.horizontal_wrapped(|ui| {
+            let button = ui
+                .add_enabled(check.is_ok(), egui::Button::new("Assign to selection"))
+                .on_hover_text("Use the open graph as the selected mesh's material")
+                .on_disabled_hover_text(check.as_ref().err().copied().unwrap_or(""));
+            if button.clicked() && self.assign_to_selection(scene, selected).is_ok() {
+                changed = true;
+            }
+            if let Some(path) = Self::selection_graph(scene, selected) {
+                ui.label(
+                    RichText::new(format!("Selection uses {path}"))
+                        .font(theme::small())
+                        .color(theme::TEXT_MUTED),
+                );
+                if ui.small_button("Open").clicked() {
+                    match component::graph_name(&path) {
+                        Ok(name) => self.request(Action::Open(name.to_owned())),
+                        Err(error) => self.fail(error),
+                    }
+                }
+                let clearable = Self::selection_problem(scene, selected).is_ok();
+                if ui
+                    .add_enabled(clearable, egui::Button::new("Clear").small())
+                    .on_hover_text("Restore the mesh's normal material")
+                    .on_disabled_hover_text("Selection is locked")
+                    .clicked()
+                    && Self::clear_selection(scene, selected)
+                {
+                    changed = true;
+                }
+            }
+        });
+        changed
     }
 
     fn toolbar_ui(&mut self, ui: &mut Ui) {
