@@ -1,0 +1,1067 @@
+mod asset_browser;
+mod assets;
+mod behaviours;
+mod camera;
+mod components;
+mod edit;
+mod editor;
+mod environment;
+mod geometry;
+mod gizmo;
+mod gpu_timer;
+mod graphics;
+mod history;
+mod launch;
+mod performance;
+mod project;
+mod quality;
+mod render;
+mod runtime;
+mod scene;
+mod shadow;
+mod showcase;
+mod storage;
+mod surface;
+mod visibility;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
+
+use eframe::egui::{self, Key, PointerButton, TextureId};
+use glam::{Vec2, Vec3};
+
+use crate::{
+    asset_browser::AssetBrowser,
+    assets::Asset,
+    camera::Camera,
+    edit::NewEntity,
+    editor::{EditCommand, Editor, PlayCommand},
+    geometry::{Geometry, MeshKind},
+    gizmo::{Gizmo, Mode},
+    graphics::Settings,
+    history::{History, edit_key},
+    launch::Launch,
+    performance::{Benchmark, FrameHistory},
+    project::{Action, Project, display_name},
+    quality::{Resolution, render_size},
+    render::{Renderer, View},
+    runtime::{Input, Runtime, World},
+    scene::{Material, Scene, Transform},
+};
+
+struct FrameworkEngine {
+    editor: Editor,
+    geometry: Geometry,
+    scene: Scene,
+    camera: Camera,
+    home_camera: Camera,
+    selection: Option<u32>,
+    renderer: Renderer,
+    viewport: TextureId,
+    frames: FrameHistory,
+    benchmark: Option<Benchmark>,
+    benchmark_orbit: bool,
+    project: Project,
+    browser: AssetBrowser,
+    gizmo: Gizmo,
+    gizmo_mode: Mode,
+    closing: bool,
+    graphics: Settings,
+    resolution: Resolution,
+    asset_pack: Option<PathBuf>,
+    capture: Option<launch::Capture>,
+    captured_frames: u32,
+    history: History,
+    /// The scene as of the last recorded edit; the "before" state for the next one.
+    baseline: Scene,
+    runtime: Runtime,
+    input: Input,
+    /// The editor camera from before Play, restored on Stop.
+    play_camera: Option<Camera>,
+    last_tick: Option<Instant>,
+}
+
+impl FrameworkEngine {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        launch: Launch,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let state = cc
+            .wgpu_render_state
+            .clone()
+            .ok_or("Framework 3D Engine requires the wgpu renderer")?;
+        let geometry = Geometry::new();
+        let scene = if launch.stress {
+            Scene::visibility_benchmark()
+        } else {
+            Scene::demo()
+        };
+        let camera = Camera::default();
+        let mut renderer = Renderer::new(state, &geometry);
+        let viewport = renderer.render(View {
+            size: [1, 1],
+            native_size: [1, 1],
+            view_projection: camera.view_projection(1.0),
+            eye: camera.eye(),
+            focus_distance: camera.focus_distance(),
+            scene: &scene,
+            selected: None,
+            settings: launch.settings,
+        });
+        let mut app = Self {
+            editor: Editor::new(&cc.egui_ctx),
+            geometry,
+            scene,
+            camera,
+            home_camera: camera,
+            selection: None,
+            renderer,
+            viewport,
+            frames: FrameHistory::default(),
+            benchmark: launch.benchmark.then(Benchmark::default),
+            benchmark_orbit: !launch.showcase,
+            project: Project::default(),
+            browser: AssetBrowser::default(),
+            gizmo: Gizmo::default(),
+            gizmo_mode: Mode::Translate,
+            closing: false,
+            graphics: launch.settings,
+            resolution: Resolution::default(),
+            asset_pack: find_asset_pack(),
+            capture: launch.capture,
+            captured_frames: 0,
+            history: History::default(),
+            baseline: Scene::empty(),
+            runtime: builtin_runtime(),
+            input: Input::default(),
+            play_camera: None,
+            last_tick: None,
+        };
+        app.baseline = app.scene.clone();
+        let default_scene = !launch.benchmark
+            && !launch.demo
+            && !launch.stress
+            && launch.scene.is_none()
+            && app.asset_pack.is_some();
+        if (launch.showcase || default_scene)
+            && let Err(error) = app.open_showcase(&cc.egui_ctx)
+        {
+            if launch.showcase {
+                return Err(error);
+            }
+            app.project
+                .error(format!("Woodland showcase unavailable: {error}"));
+        }
+        if let Some(path) = launch.scene {
+            let (scene, assets) = storage::load(&path)
+                .map_err(|error| format!("Could not open {}: {error}", path.display()))?;
+            if !assets
+                .iter()
+                .all(|asset| app.renderer.supports_asset(asset))
+            {
+                return Err("An embedded model exceeds this GPU's buffer limit.".into());
+            }
+            if scene.atmosphere.environment {
+                // A missing panorama falls back to the procedural sky.
+                let _ = app.load_environment();
+            }
+            app.replace_scene(&cc.egui_ctx, scene, Some(path), assets);
+        }
+        if let Some((eye, target)) = launch.view {
+            app.camera = Camera::look_at(eye, target);
+        }
+        if launch.play {
+            app.play_command(PlayCommand::Play);
+        }
+        Ok(app)
+    }
+
+    fn play_command(&mut self, command: PlayCommand) {
+        match (command, self.runtime.state()) {
+            (PlayCommand::Play, runtime::PlayState::Editing) => {
+                self.play_camera = Some(self.camera);
+                let world = World {
+                    scene: &mut self.scene,
+                    assets: &self.project.assets,
+                    geometry: &self.geometry,
+                    camera: &mut self.camera,
+                    input: &self.input,
+                };
+                match self.runtime.play(world) {
+                    Ok(()) => self.project.notice = Some(("Playing".into(), false)),
+                    Err(error) => {
+                        self.play_camera = None;
+                        self.project.error(error);
+                    }
+                }
+                self.last_tick = None;
+            }
+            (PlayCommand::Play, runtime::PlayState::Paused) | (PlayCommand::Pause, _) => {
+                self.runtime.toggle_pause();
+                self.last_tick = None;
+            }
+            (PlayCommand::Stop, _) => self.stop_play(),
+            (PlayCommand::Play, runtime::PlayState::Playing) => {}
+        }
+    }
+
+    fn stop_play(&mut self) {
+        if !self.runtime.is_running() {
+            return;
+        }
+        self.runtime.stop(&mut self.scene);
+        if let Some(camera) = self.play_camera.take() {
+            self.camera = camera;
+        }
+        if self
+            .selection
+            .is_some_and(|id| self.scene.entity(id).is_none())
+        {
+            self.selection = None;
+        }
+        self.project.notice = Some(("Stopped".into(), false));
+    }
+
+    /// Advance gameplay systems by the real time since the previous frame.
+    fn tick(&mut self, ctx: &egui::Context, now: Instant) {
+        if !self.runtime.is_running() {
+            return;
+        }
+        let typing = ctx
+            .memory(|memory| memory.focused())
+            .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
+        self.input = if typing {
+            Input::default()
+        } else {
+            sample_input(ctx)
+        };
+        let dt = self
+            .last_tick
+            .replace(now)
+            .map_or(0.0, |last| now.duration_since(last).as_secs_f32());
+        let world = World {
+            scene: &mut self.scene,
+            assets: &self.project.assets,
+            geometry: &self.geometry,
+            camera: &mut self.camera,
+            input: &self.input,
+        };
+        self.runtime.update(world, dt);
+        if let Some(message) = self.runtime.take_log().pop() {
+            self.project.notice = Some((message, false));
+        }
+    }
+
+    fn load_environment(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if self.renderer.has_environment() {
+            return Ok(());
+        }
+        let root = self
+            .asset_pack
+            .as_deref()
+            .ok_or("The woodland item pack directory is missing.")?;
+        let hdr = ["forest_slope_2k.hdr", "forest_slope_1k.hdr"]
+            .into_iter()
+            .map(|name| root.join(name))
+            .find(|path| path.is_file())
+            .ok_or("The Forest Slope HDR panorama is missing.")?;
+        self.renderer.load_environment(&hdr)
+    }
+
+    fn register_asset(&mut self, asset: &Asset) {
+        for (part, entry) in asset.parts.iter().enumerate() {
+            let kind = MeshKind::Imported {
+                asset: asset.id,
+                part: part as u32,
+            };
+            self.renderer.register_mesh(kind, &entry.mesh, &entry.maps);
+            self.geometry.meshes.push((kind, Arc::clone(&entry.mesh)));
+        }
+    }
+
+    fn receive_import(&mut self) {
+        let Some(result) = self.project.poll_import() else {
+            return;
+        };
+        match result {
+            Ok(asset) if self.renderer.supports_asset(&asset) => {
+                self.register_asset(&asset);
+                self.browser.select(asset.id);
+                self.project.notice = Some((format!("Imported {}", asset.name), false));
+                self.project.assets.push(asset);
+                self.project.dirty = true;
+            }
+            Ok(_) => self
+                .project
+                .error("The model exceeds this GPU's buffer limit."),
+            Err(error) => self.project.error(error),
+        }
+    }
+
+    fn place_asset(&mut self, id: u32) {
+        let Some(asset) = self.project.assets.iter().find(|asset| asset.id == id) else {
+            return;
+        };
+        if let Some(entity) = self.scene.place_model(asset) {
+            let label = format!("Place {}", asset.name);
+            self.selection = Some(entity);
+            self.project.notice = Some((label.clone(), false));
+            self.commit(label, None);
+        } else {
+            self.project
+                .error("No more object IDs are available in this scene.");
+        }
+    }
+
+    fn replace_scene(
+        &mut self,
+        ctx: &egui::Context,
+        scene: Scene,
+        path: Option<PathBuf>,
+        assets: Vec<Asset>,
+    ) {
+        self.runtime.halt();
+        self.play_camera = None;
+        self.geometry
+            .meshes
+            .retain(|(kind, _)| !matches!(kind, MeshKind::Imported { .. }));
+        self.renderer.clear_imported_meshes();
+        for asset in &assets {
+            self.register_asset(asset);
+        }
+        self.project = Project::with_document(path, assets);
+        self.scene = scene;
+        self.editor = Editor::new(ctx);
+        self.browser = AssetBrowser::default();
+        self.gizmo = Gizmo::default();
+        self.home_camera = if self.scene.name == showcase::NAME {
+            showcase::camera()
+        } else {
+            Camera::default()
+        };
+        self.camera = self.home_camera;
+        self.resolution.reset();
+        self.selection = None;
+        self.history.clear();
+        self.baseline = self.scene.clone();
+    }
+
+    /// Record the edit that turned `baseline` into the current scene as one undo step.
+    fn commit(&mut self, label: impl Into<String>, key: Option<u64>) {
+        if self.runtime.is_running() {
+            // Play-time changes are discarded on Stop and never enter the history.
+            return;
+        }
+        let before = std::mem::replace(&mut self.baseline, self.scene.clone());
+        self.history.record(label, key, before, Instant::now());
+        self.project.dirty = true;
+    }
+
+    fn undo(&mut self, redo: bool) {
+        let step = if redo {
+            self.history.redo(&mut self.scene)
+        } else {
+            self.history.undo(&mut self.scene)
+        };
+        let Some(label) = step else {
+            return;
+        };
+        self.baseline = self.scene.clone();
+        self.project.dirty = true;
+        if self
+            .selection
+            .is_some_and(|id| self.scene.entity(id).is_none())
+        {
+            self.selection = None;
+        }
+        let verb = if redo { "Redo" } else { "Undo" };
+        self.project.notice = Some((format!("{verb} {label}"), false));
+    }
+
+    fn delete_selection(&mut self) {
+        let Some(id) = self.selection else {
+            return;
+        };
+        if let Ok(removed) = self.scene.remove_subtree(id) {
+            let name = removed.first().map_or("object", |entity| &entity.name);
+            let label = format!("Delete {name}");
+            self.selection = None;
+            self.project.notice = Some((label.clone(), false));
+            self.commit(label, None);
+        }
+    }
+
+    fn apply_command(&mut self, command: EditCommand) {
+        match command {
+            EditCommand::Undo => self.undo(false),
+            EditCommand::Redo => self.undo(true),
+            EditCommand::Duplicate => self.duplicate_selection(),
+            EditCommand::Delete => self.delete_selection(),
+            EditCommand::Group => self.group_selection(),
+            EditCommand::Unparent => {
+                let Some(id) = self.selection else {
+                    return;
+                };
+                match self.scene.reparent(id, None, true) {
+                    Ok(()) => self.commit("Move to root", None),
+                    Err(error) => self.project.error(error.to_string()),
+                }
+            }
+            EditCommand::Create(mesh) => {
+                let name = mesh.map_or("Group", MeshKind::label).to_owned();
+                // Rest primitives on the focus point instead of burying half of them.
+                let lift = if mesh.is_some() { 0.5 } else { 0.0 };
+                let created = self.scene.add_entity(NewEntity {
+                    parent: None,
+                    name: name.clone(),
+                    transform: Transform {
+                        position: self.camera.target() + Vec3::Y * lift,
+                        ..Transform::default()
+                    },
+                    mesh,
+                    material: Material::default(),
+                });
+                match created {
+                    Ok(id) => {
+                        self.selection = Some(id);
+                        self.commit(format!("Create {name}"), None);
+                    }
+                    Err(error) => self.project.error(error.to_string()),
+                }
+            }
+        }
+    }
+
+    /// Wrap the selection in a new group at its position, keeping its world placement.
+    fn group_selection(&mut self) {
+        let Some(id) = self.selection else {
+            return;
+        };
+        let Some(parent) = self.scene.entity(id).map(|entity| entity.parent) else {
+            return;
+        };
+        let world = self.scene.world_matrix(id).transform_point3(Vec3::ZERO);
+        let position = parent.map_or(world, |parent| {
+            self.scene
+                .world_matrix(parent)
+                .inverse()
+                .transform_point3(world)
+        });
+        let group = NewEntity {
+            parent,
+            name: "Group".into(),
+            transform: Transform {
+                position,
+                ..Transform::default()
+            },
+            mesh: None,
+            material: Material::default(),
+        };
+        let grouped = self.scene.add_entity(group).and_then(|group| {
+            self.scene
+                .reparent(id, Some(group), true)
+                .map(|()| group)
+                .inspect_err(|_| {
+                    let _ = self.scene.remove_subtree(group);
+                })
+        });
+        match grouped {
+            Ok(group) => {
+                self.selection = Some(group);
+                self.commit("Group", None);
+            }
+            Err(error) => self.project.error(error.to_string()),
+        }
+    }
+
+    fn duplicate_selection(&mut self) {
+        let Some(id) = self.selection else {
+            return;
+        };
+        match self.scene.duplicate_subtree(id) {
+            Ok(copy) => {
+                self.selection = Some(copy);
+                let name = self.scene.entity(copy).map_or("object", |e| &e.name);
+                let label = format!("Duplicate {name}");
+                self.project.notice = Some((label.clone(), false));
+                self.commit(label, None);
+            }
+            Err(error) => self.project.error(error.to_string()),
+        }
+    }
+
+    fn open_showcase(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.load_environment()?;
+        let root = self
+            .asset_pack
+            .as_deref()
+            .ok_or("The woodland item pack directory is missing.")?;
+        let (scene, assets) = showcase::build(root)?;
+        if !assets
+            .iter()
+            .all(|asset| self.renderer.supports_asset(asset))
+        {
+            return Err("A woodland model exceeds this GPU's resource limits.".into());
+        }
+        self.replace_scene(ctx, scene, None, assets);
+        Ok(())
+    }
+
+    fn execute(&mut self, action: Action, ctx: &egui::Context, frame: &eframe::Frame) {
+        // File operations always act on the edited scene, never on play-time state.
+        self.stop_play();
+        match action {
+            Action::New => self.replace_scene(ctx, Scene::empty(), None, Vec::new()),
+            Action::Demo => self.replace_scene(ctx, Scene::demo(), None, Vec::new()),
+            Action::Showcase => {
+                if let Err(error) = self.open_showcase(ctx) {
+                    self.project
+                        .error(format!("Could not open woodland showcase: {error}"));
+                }
+            }
+            Action::Open => {
+                let path = self.project.open_dialog(frame).pick_file();
+                if let Some(path) = path {
+                    match storage::load(&path) {
+                        Ok((scene, assets))
+                            if assets
+                                .iter()
+                                .all(|asset| self.renderer.supports_asset(asset)) =>
+                        {
+                            let name = display_name(&path);
+                            self.replace_scene(ctx, scene, Some(path), assets);
+                            self.project.notice = Some((format!("Opened {name}"), false));
+                        }
+                        Ok(_) => self
+                            .project
+                            .error("An embedded model exceeds this GPU's buffer limit."),
+                        Err(error) => self.project.error(format!("Could not open scene: {error}")),
+                    }
+                }
+            }
+            Action::Save | Action::SaveAs => {
+                self.project
+                    .save(frame, &mut self.scene, matches!(action, Action::SaveAs));
+            }
+            Action::Import if !self.project.importing() => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_parent(frame)
+                    .set_title("Import 3D Model")
+                    .add_filter("3D Models", &["gltf", "glb", "obj"])
+                    .pick_file()
+                {
+                    self.project.start_import(path, ctx);
+                }
+            }
+            Action::Import => {}
+            Action::Close => {
+                self.closing = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        self.frames = FrameHistory::default();
+    }
+
+    fn confirm_pending(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let Some(action) = self.project.pending else {
+            return;
+        };
+        let modal = egui::Modal::new(egui::Id::new("unsaved_scene")).show(ctx, |ui| {
+            ui.heading("Save changes?");
+            ui.label(format!("{} has unsaved changes.", self.scene.name));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let save = ui.button("Save").clicked();
+                let discard = ui.button("Discard").clicked();
+                let cancel = ui.button("Cancel").clicked();
+                (save, discard, cancel)
+            })
+            .inner
+        });
+        let (save, discard, cancel) = modal.inner;
+        if (save && self.project.save(frame, &mut self.scene, false)) || discard {
+            self.project.pending = None;
+            self.execute(action, ctx, frame);
+        } else if cancel || modal.should_close() {
+            self.project.pending = None;
+        }
+    }
+
+    fn frame_selection(&mut self, aspect: f32) {
+        let Some(selected) = self.selection else {
+            self.camera = self.home_camera;
+            return;
+        };
+        let mut lower = Vec3::splat(f32::INFINITY);
+        let mut upper = Vec3::splat(f32::NEG_INFINITY);
+        for entity in &self.scene.entities {
+            let mut ancestor = Some(entity.id);
+            for _ in 0..self.scene.entities.len() {
+                let Some(id) = ancestor else {
+                    break;
+                };
+                if id == selected {
+                    if let Some(mesh) = entity.mesh.and_then(|kind| self.geometry.mesh(kind)) {
+                        let transform = self.scene.world_matrix(entity.id);
+                        for vertex in &mesh.vertices {
+                            let point =
+                                transform.transform_point3(Vec3::from_array(vertex.position));
+                            lower = lower.min(point);
+                            upper = upper.max(point);
+                        }
+                    }
+                    break;
+                }
+                ancestor = self.scene.entity(id).and_then(|entity| entity.parent);
+            }
+        }
+        if lower.is_finite() {
+            self.camera.frame(
+                (lower + upper) * 0.5,
+                (upper - lower).length() * 0.5,
+                aspect,
+            );
+        } else {
+            let center = self
+                .scene
+                .world_matrix(selected)
+                .transform_point3(Vec3::ZERO);
+            self.camera.frame(center, 0.5, aspect);
+        }
+    }
+
+    fn navigate(&mut self, ctx: &egui::Context, viewport: &editor::Viewport, aspect: f32) {
+        let response = &viewport.response;
+        let focused = ctx.memory(|memory| memory.focused());
+        let has_keyboard = focused.is_none_or(|id| egui::TextEdit::load_state(ctx, id).is_none());
+        if viewport.reset || (has_keyboard && ctx.input(|input| input.key_pressed(Key::Home))) {
+            self.camera = self.home_camera;
+        }
+        if has_keyboard
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::P))
+        {
+            if self.runtime.is_running() {
+                self.stop_play();
+            } else {
+                self.play_command(PlayCommand::Play);
+            }
+        }
+        // Gameplay owns the keyboard while playing.
+        if has_keyboard && !self.runtime.is_running() {
+            ctx.input(|input| {
+                if input.modifiers.is_none() {
+                    for (key, mode) in [
+                        (Key::W, Mode::Translate),
+                        (Key::E, Mode::Rotate),
+                        (Key::R, Mode::Scale),
+                    ] {
+                        if input.key_pressed(key) {
+                            self.gizmo_mode = mode;
+                        }
+                    }
+                }
+            });
+            match edit_shortcut(ctx) {
+                Some(EditShortcut::Undo) => self.undo(false),
+                Some(EditShortcut::Redo) => self.undo(true),
+                Some(EditShortcut::Delete) => self.delete_selection(),
+                Some(EditShortcut::Duplicate) => self.duplicate_selection(),
+                None => {}
+            }
+        }
+        let transform = |scene: &Scene, selected: Option<u32>| {
+            selected
+                .and_then(|id| scene.entity(id))
+                .map(|entity| entity.transform)
+        };
+        let before = transform(&self.scene, self.selection);
+        let consumed = self.gizmo.interact(
+            response,
+            &self.camera,
+            &mut self.scene,
+            self.selection,
+            self.gizmo_mode,
+        );
+        if before != transform(&self.scene, self.selection) {
+            let verb = match self.gizmo_mode {
+                Mode::Translate => "Move",
+                Mode::Rotate => "Rotate",
+                Mode::Scale => "Scale",
+            };
+            let name = self
+                .selection
+                .and_then(|id| self.scene.entity(id))
+                .map_or_else(String::new, |entity| format!(" {}", entity.name));
+            self.commit(
+                format!("{verb}{name}"),
+                Some(edit_key(verb, self.selection)),
+            );
+        }
+        if consumed {
+            return;
+        }
+        if response.dragged_by(PointerButton::Secondary) {
+            let delta = response.drag_delta();
+            self.camera.orbit(Vec2::new(delta.x, delta.y));
+        }
+        if response.dragged_by(PointerButton::Middle) {
+            let delta = response.drag_delta();
+            self.camera
+                .pan(Vec2::new(delta.x, delta.y), response.rect.height());
+        }
+        if response.hovered() {
+            let scroll = ctx.input(|input| input.smooth_scroll_delta.y);
+            self.camera.zoom(scroll);
+        }
+        if response.clicked_by(PointerButton::Primary)
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let local = (pointer - response.rect.min) / response.rect.size();
+            let (origin, direction) = self.camera.ray(Vec2::new(local.x, local.y), aspect);
+            self.selection = self.scene.pick(&self.geometry, origin, direction);
+        }
+        if viewport.focus || (has_keyboard && ctx.input(|input| input.key_pressed(Key::F))) {
+            self.frame_selection(aspect);
+        }
+    }
+}
+
+impl eframe::App for FrameworkEngine {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let now = Instant::now();
+        self.receive_import();
+        let metrics = self.frames.metrics(
+            self.renderer.adapter_name(),
+            self.renderer.stats(),
+            self.renderer.gpu_time(),
+        );
+        let mut viewport = self.editor.draw(
+            ctx,
+            &mut self.scene,
+            &mut self.selection,
+            self.viewport,
+            metrics,
+            editor::Tools {
+                mode: &mut self.gizmo_mode,
+                history: &self.history,
+                play_state: self.runtime.state(),
+                play_time: self.runtime.time(),
+                browser: self.benchmark.is_none().then_some(&mut self.browser),
+                assets: &self.project.assets,
+                dirty: self.project.dirty,
+                importing: self.project.importing(),
+                notice: self.project.notice.as_ref(),
+                graphics: &mut self.graphics,
+                has_environment: self.asset_pack.is_some(),
+            },
+        );
+        if let Some(command) = viewport.play {
+            self.play_command(command);
+        }
+        if let Some(command) = viewport.command {
+            if self.runtime.is_running() {
+                self.project
+                    .error("Stop play mode before changing the scene structure.");
+            } else {
+                self.apply_command(command);
+            }
+        }
+        if viewport.edited {
+            self.commit(
+                "Edit properties",
+                Some(edit_key("inspector", self.selection)),
+            );
+        }
+        if self.project.pending.is_none()
+            && let Some(id) = viewport.place_asset
+        {
+            self.place_asset(id);
+            viewport.focus = true;
+        }
+        let close = ctx.input(|input| input.viewport().close_requested());
+        if close && self.project.dirty && !self.closing {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.project.pending = Some(Action::Close);
+        }
+        let rect = viewport.response.rect;
+        let action = viewport.action.or_else(|| keyboard_action(ctx));
+        let modal_open = self.project.pending.is_some();
+        let size = if let Some(capture) = &self.capture {
+            Some(capture.size)
+        } else if rect.width() >= 1.0 && rect.height() >= 1.0 {
+            let pixels = rect.size() * ctx.pixels_per_point();
+            Some([pixels.x.round() as u32, pixels.y.round() as u32])
+        } else {
+            None
+        };
+        if let Some(size) = size {
+            let aspect = size[0] as f32 / size[1] as f32;
+            if self.benchmark.is_none() && self.capture.is_none() && !modal_open {
+                self.navigate(ctx, &viewport, aspect);
+            }
+            self.tick(ctx, now);
+            if ctx.will_discard() {
+                return;
+            }
+            let interval = self.frames.update(now);
+            if self.benchmark.is_some() && self.benchmark_orbit {
+                let seconds = interval.map_or(0.0, |time| time.as_secs_f32());
+                self.camera.orbit(Vec2::new(54.0 * seconds, 0.0));
+            }
+            let scale = self.resolution.update(
+                self.renderer.gpu_time().or(interval),
+                self.graphics.adaptive,
+                self.graphics.target_fps,
+                self.graphics.resolution,
+            );
+            self.renderer.render(View {
+                size: render_size(size, scale),
+                native_size: size,
+                view_projection: self.camera.view_projection(aspect),
+                eye: self.camera.eye(),
+                focus_distance: self.camera.focus_distance(),
+                scene: &self.scene,
+                selected: self.selection,
+                settings: self.graphics,
+            });
+            if let Some(capture) = &self.capture {
+                self.captured_frames += 1;
+                if self.captured_frames >= capture.frames {
+                    // eframe can run one more update before the window closes.
+                    let capture = self.capture.take().expect("capture is active");
+                    let saved = self.renderer.read_display().and_then(|image| {
+                        image
+                            .save(&capture.path)
+                            .map(|()| image.dimensions())
+                            .map_err(|error| error.to_string())
+                    });
+                    match saved {
+                        Ok((width, height)) => {
+                            println!("Captured {} ({width}x{height})", capture.path.display());
+                        }
+                        Err(error) => {
+                            eprintln!("Capture failed: {error}");
+                            std::process::exit(1);
+                        }
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+            }
+            if self.benchmark.as_mut().is_some_and(|benchmark| {
+                benchmark.update(
+                    now,
+                    interval,
+                    self.renderer.adapter_name(),
+                    self.renderer.stats(),
+                    self.renderer.gpu_sample(),
+                )
+            }) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+        }
+        if modal_open {
+            self.confirm_pending(ctx, frame);
+        } else if let Some(action) = action {
+            if self.project.dirty && action.replaces_scene() {
+                self.project.pending = Some(action);
+            } else {
+                self.execute(action, ctx, frame);
+            }
+        }
+        ctx.request_repaint();
+    }
+}
+
+/// The play-mode runtime with every gameplay system, in update order.
+fn builtin_runtime() -> Runtime {
+    let mut runtime = Runtime::default();
+    runtime.register(Box::new(behaviours::Behaviours));
+    runtime
+}
+
+/// Gameplay input from egui: lowercase key names plus "shift", "ctrl" and "alt".
+fn sample_input(ctx: &egui::Context) -> Input {
+    ctx.input(|input| {
+        let mut held: std::collections::HashSet<String> = input
+            .keys_down
+            .iter()
+            .map(|key| key.name().to_ascii_lowercase())
+            .collect();
+        for (down, name) in [
+            (input.modifiers.shift, "shift"),
+            (input.modifiers.ctrl, "ctrl"),
+            (input.modifiers.alt, "alt"),
+        ] {
+            if down {
+                held.insert(name.into());
+            }
+        }
+        let pressed = input
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                } => Some(key.name().to_ascii_lowercase()),
+                _ => None,
+            })
+            .collect();
+        let delta = input.pointer.delta();
+        Input {
+            held,
+            pressed,
+            mouse_delta: Vec2::new(delta.x, delta.y),
+            mouse_buttons: [
+                PointerButton::Primary,
+                PointerButton::Secondary,
+                PointerButton::Middle,
+            ]
+            .map(|button| input.pointer.button_down(button)),
+            scroll: input.smooth_scroll_delta.y,
+        }
+    })
+}
+
+enum EditShortcut {
+    Undo,
+    Redo,
+    Delete,
+    Duplicate,
+}
+
+fn edit_shortcut(ctx: &egui::Context) -> Option<EditShortcut> {
+    ctx.input_mut(|input| {
+        let command = egui::Modifiers::COMMAND;
+        // Check the Shift variant first: shortcut matching ignores extra Shift.
+        for (modifiers, key, shortcut) in [
+            (
+                command.plus(egui::Modifiers::SHIFT),
+                Key::Z,
+                EditShortcut::Redo,
+            ),
+            (command, Key::Z, EditShortcut::Undo),
+            (command, Key::Y, EditShortcut::Redo),
+            (command, Key::D, EditShortcut::Duplicate),
+            (egui::Modifiers::NONE, Key::Delete, EditShortcut::Delete),
+        ] {
+            if input.consume_key(modifiers, key) {
+                return Some(shortcut);
+            }
+        }
+        None
+    })
+}
+
+fn keyboard_action(ctx: &egui::Context) -> Option<Action> {
+    ctx.input_mut(|input| {
+        for (modifiers, key, action) in [
+            (
+                egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+                Key::S,
+                Action::SaveAs,
+            ),
+            (egui::Modifiers::COMMAND, Key::S, Action::Save),
+            (egui::Modifiers::COMMAND, Key::O, Action::Open),
+            (egui::Modifiers::COMMAND, Key::N, Action::New),
+        ] {
+            if input.consume_key(modifiers, key) {
+                return Some(action);
+            }
+        }
+        None
+    })
+}
+fn find_asset_pack() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("FRAMEWORK3D_ASSET_PACK")
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+    {
+        return Some(path);
+    }
+    let exe = std::env::current_exe().ok()?;
+    let candidates = exe
+        .ancestors()
+        .skip(1)
+        .chain(std::iter::once(Path::new(".")));
+    candidates
+        .map(|directory| directory.join("assets").join("woodland"))
+        .find(|pack| pack.join("rock_moss_set_01").is_dir())
+}
+
+fn window_icon() -> egui::IconData {
+    let rows = [
+        "................",
+        "..############..",
+        ".##############.",
+        ".##############.",
+        ".######++######.",
+        ".#####++++#####.",
+        ".####++##++####.",
+        ".###++####++###.",
+        ".##++##++##++##.",
+        ".#####++++#####.",
+        ".####++##++####.",
+        ".###++####++###.",
+        ".##############.",
+        ".##############.",
+        "..############..",
+        "................",
+    ];
+    let rgba = rows
+        .iter()
+        .flat_map(|row| row.bytes())
+        .flat_map(|pixel| match pixel {
+            b'+' => [151, 218, 172, 255],
+            b'#' => [41, 66, 53, 255],
+            _ => [0, 0, 0, 0],
+        })
+        .collect();
+    egui::IconData {
+        rgba,
+        width: 16,
+        height: 16,
+    }
+}
+
+fn main() -> eframe::Result {
+    let Some(launch) = Launch::parse(std::env::args().skip(1)) else {
+        eprintln!("{}", launch::USAGE);
+        std::process::exit(2);
+    };
+    let mut options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Wgpu,
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size(launch.size)
+            .with_min_inner_size([900.0, 600.0])
+            .with_resizable(!launch.benchmark)
+            .with_icon(window_icon()),
+        ..Default::default()
+    };
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        let defaults = Arc::clone(&setup.device_descriptor);
+        setup.device_descriptor = Arc::new(move |adapter| {
+            let mut descriptor = defaults(adapter);
+            descriptor.required_features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+            descriptor
+        });
+    }
+    if launch.benchmark {
+        options.wgpu_options.present_mode = wgpu::PresentMode::AutoNoVsync;
+    }
+    eframe::run_native(
+        "Framework 3D Engine",
+        options,
+        Box::new(move |cc| Ok(Box::new(FrameworkEngine::new(cc, launch)?))),
+    )
+}
