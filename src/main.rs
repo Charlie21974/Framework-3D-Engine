@@ -148,6 +148,7 @@ struct FrameworkEngine {
     script_root: scripting::ScriptRoot,
     /// The Script Editor panel's open file, buffer and runtime error lines.
     script_panel: scripting::ScriptPanel,
+    material_project: Option<PathBuf>,
     material_editor: material_graph::MaterialEditor,
     /// The live AI bridge and the AI panel's state.
     ai: ai::Live,
@@ -247,8 +248,11 @@ impl FrameworkEngine {
             audio,
             script_root,
             script_panel: scripting::ScriptPanel::default(),
+            material_project: None,
             material_editor: material_graph::MaterialEditor::new(cc.wgpu_render_state.as_ref()),
         };
+        app.renderer.set_material_project(app.script_root.get());
+        material_graph::component::set_project(&cc.egui_ctx, app.script_root.get());
         app.baseline = app.scene.clone();
         let default_scene = !launch.benchmark
             && !launch.demo
@@ -317,7 +321,7 @@ impl FrameworkEngine {
                 terrain::full_detail(&mut self.scene);
                 self.play_camera = Some(self.camera);
                 self.script_root
-                    .set(scripting::project_root(self.project.path.as_deref()));
+                    .set(material_project_root(self.project.path.as_deref()));
                 let world = World {
                     scene: &mut self.scene,
                     assets: &self.project.assets,
@@ -1225,6 +1229,14 @@ impl eframe::App for FrameworkEngine {
         if self.stroke.is_none() {
             self.serve_ai(ctx);
         }
+        // Follow Open, Save As and AI scene changes even before Play.
+        if self.material_project != self.project.path {
+            let root = material_project_root(self.project.path.as_deref());
+            self.script_root.set(root.clone());
+            material_graph::component::set_project(ctx, root.clone());
+            self.renderer.set_material_project(root);
+            self.material_project.clone_from(&self.project.path);
+        }
         let metrics = self.frames.metrics(
             self.renderer.adapter_name(),
             self.renderer.stats(),
@@ -1543,6 +1555,16 @@ impl FrameworkEngine {
         }
         self.ui_capture = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+// Bare scene filenames have an empty parent path.
+fn material_project_root(scene: Option<&std::path::Path>) -> PathBuf {
+    let root = scripting::project_root(scene);
+    if root.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        root
     }
 }
 

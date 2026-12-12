@@ -145,6 +145,18 @@ Default data:
 }
 ```
 
+## Graph material (`graph_material`)
+
+Override a mesh with a saved material graph such as materials/stone.fwmat. Leave the path empty to use its normal material.
+
+Default data:
+
+```json
+{
+  "path": ""
+}
+```
+
 ## Audio Source (`audio_source`)
 
 Plays a WAV, OGG, FLAC or MP3 clip from this object while playing. Spatial sources pan and fade with distance from the listener; others play flat. Music and ambience stream from disk.

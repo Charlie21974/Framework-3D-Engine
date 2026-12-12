@@ -8,6 +8,7 @@ use eframe::{
 use glam::{Mat3, Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
+mod graph;
 mod skinned;
 
 use crate::{
@@ -177,13 +178,23 @@ struct ShadowTarget {
 struct Batches {
     groups: Vec<Vec<Instance>>,
     ranges: Vec<Range<u32>>,
+    graphs: graph::Draws,
 }
 
 impl Batches {
     fn clear(&mut self, len: usize) {
+        self.graphs.clear();
         self.groups.resize_with(len, Vec::new);
         for group in &mut self.groups {
             group.clear();
+        }
+    }
+
+    fn push(&mut self, graph: Option<graph::Key>, batch: usize, instance: Instance) {
+        if let Some(key) = graph {
+            self.graphs.push(key, batch, instance);
+        } else {
+            self.groups[batch].push(instance);
         }
     }
 
@@ -194,6 +205,7 @@ impl Batches {
             output.extend_from_slice(group);
             self.ranges.push(first..output.len() as u32);
         }
+        self.graphs.flatten(output);
     }
 }
 
@@ -306,6 +318,7 @@ pub struct Renderer {
     meshes: Vec<GpuMesh>,
     mesh_indices: HashMap<MeshKind, usize>,
     skinned: HashMap<u32, usize>,
+    graphs: graph::Cache,
     lod_history: HashMap<u32, bool>,
     candidates: Vec<Candidate>,
     caster_bounds: Vec<Bounds>,
@@ -508,11 +521,12 @@ impl Renderer {
         let caster_alpha_pipeline = caster(Some("caster_alpha_fs"));
 
         let pipelines = |samples| Pipelines {
-            depth: depth_pipeline(device, &shader, &forward_layout, None, samples),
+            depth: depth_pipeline(device, &shader, &forward_layout, "depth_vs", None, samples),
             depth_alpha: depth_pipeline(
                 device,
                 &shader,
                 &forward_layout,
+                "depth_vs",
                 Some("depth_alpha_fs"),
                 samples,
             ),
@@ -585,6 +599,7 @@ impl Renderer {
             meshes,
             mesh_indices,
             skinned: HashMap::new(),
+            graphs: graph::Cache::default(),
             lod_history: HashMap::new(),
             candidates: Vec::new(),
             caster_bounds: Vec::new(),
@@ -996,7 +1011,12 @@ impl Renderer {
                 1.0 / size[0] as f32,
                 1.0 / size[1] as f32,
             ],
-            effects: [f32::from(prepass), HDRI_INTENSITY, 0.0, 0.0],
+            effects: [
+                f32::from(prepass),
+                HDRI_INTENSITY,
+                view.vegetation.time,
+                0.0,
+            ],
             sun_color: (sun_color * sun_settings.color)
                 .extend(ambient_source)
                 .to_array(),
@@ -1095,6 +1115,11 @@ impl Renderer {
                     1,
                     Some([&self.caster_pipeline, &self.caster_alpha_pipeline]),
                 );
+                self.draw_graphs(
+                    &mut pass,
+                    &self.cascade_batches[index],
+                    graph::Pass::Caster(index),
+                );
                 if let Some(extras) = &self.extras {
                     pass.set_bind_group(
                         0,
@@ -1127,6 +1152,7 @@ impl Renderer {
                 3,
                 Some([&pipelines.depth, &pipelines.depth_alpha]),
             );
+            self.draw_graphs(&mut pass, &self.batches, graph::Pass::Depth(pipelines));
             if let Some(extras) = &self.extras {
                 pass.set_bind_group(0, &self.frame_group, &[]);
                 extras.draw_depth(&mut pass);
@@ -1160,6 +1186,7 @@ impl Renderer {
             self.bind_forward_groups(&mut pass);
             pass.set_pipeline(&pipelines.mesh);
             self.draw_meshes(&mut pass, &self.batches, 3, None);
+            self.draw_graphs(&mut pass, &self.batches, graph::Pass::Forward);
             self.vegetation.draw(&mut pass, sample_count);
             if let Some(extras) = &self.extras {
                 pass.set_bind_group(0, &self.frame_group, &[]);
@@ -1352,6 +1379,7 @@ impl Renderer {
     fn upload_instances(&mut self, view: &View<'_>, shadows: Option<&ShadowFrame>) {
         let settings = view.settings;
         let groups = self.meshes.len() * 2;
+        self.graphs.begin_frame();
         self.batches.clear(groups);
         for batches in &mut self.cascade_batches {
             batches.clear(groups);
@@ -1405,20 +1433,44 @@ impl Renderer {
                 roughness_selected: [material.roughness, f32::from(selected)],
             };
             let batch = candidate.mesh * 2 + usize::from(reduced);
+            let graph = if entity.components.is_empty() {
+                None
+            } else {
+                entity
+                    .components
+                    .get(crate::material_graph::component::KEY)
+                    .and_then(|value| value["path"].as_str())
+                    .filter(|path| !path.is_empty())
+                    .and_then(|path| {
+                        self.graphs.resolve(
+                            path,
+                            &graph::Host {
+                                state: &self.state,
+                                frame: &self.frame_layout,
+                                lighting: &self.lighting_layout,
+                                environment: &self.environment.layout,
+                                caster: &self.caster_layout,
+                                sampler: &self.surfaces.sampler,
+                                msaa: self.multisample.is_some(),
+                            },
+                        )
+                    })
+            };
             if camera_visible {
-                self.batches.groups[batch].push(instance);
+                self.batches.push(graph, batch, instance);
                 self.stats.visible += 1;
                 self.stats.lod += usize::from(reduced);
                 self.stats.triangles += u64::from(mesh.buffers(reduced).index_count / 3);
             }
             for (index, casts) in casts.into_iter().enumerate() {
                 if casts {
-                    self.cascade_batches[index].groups[batch].push(instance);
+                    self.cascade_batches[index].push(graph, batch, instance);
                     self.stats.shadow_instances += 1;
                 }
             }
         }
 
+        self.graphs.end_frame();
         self.instances.clear();
         self.batches.flatten(&mut self.instances);
         for batches in &mut self.cascade_batches {
@@ -1429,7 +1481,8 @@ impl Renderer {
             .ranges
             .iter()
             .filter(|range| !range.is_empty())
-            .count();
+            .count()
+            + self.batches.graphs.len();
         if self.instances.len() > self.instance_capacity {
             self.instance_capacity = self.instances.len().next_power_of_two();
             self.instance_buffer =
@@ -1715,13 +1768,14 @@ fn depth_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
+    vertex: &str,
     fragment: Option<&str>,
     sample_count: u32,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("Depth prepass"),
         layout: Some(layout),
-        vertex: vertex_stage(shader, "depth_vs", &MESH_BUFFERS),
+        vertex: vertex_stage(shader, vertex, &MESH_BUFFERS),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,

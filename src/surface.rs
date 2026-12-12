@@ -7,7 +7,7 @@ use crate::assets::SurfaceMaps;
 
 pub struct Surfaces {
     pub layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
+    pub(crate) sampler: wgpu::Sampler,
     defaults: [wgpu::TextureView; 4],
     textures: HashMap<(usize, bool), wgpu::TextureView>,
 }
@@ -159,7 +159,7 @@ impl Surfaces {
     }
 }
 
-fn material_texture(
+pub(crate) fn material_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     mut image: image::RgbaImage,
