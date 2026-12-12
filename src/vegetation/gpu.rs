@@ -30,6 +30,16 @@ const COMMON_WGSL: &str = include_str!("common.wgsl");
 /// Size of BladeShape in common.wgsl: one compacted grass blade.
 const BLADE_BYTES: u64 = 64;
 
+/// Curve segments for a grass tile: full detail within a quarter of the near distance, then
+/// falling with projected size (at least two) until three near distances, then one.
+fn blade_segments(full: u32, distance: f32, near: f32) -> u32 {
+    if distance >= near * 3.0 {
+        return 1;
+    }
+    let scale = (near * 0.25 / distance.max(0.01)).min(1.0).powf(0.7);
+    ((full as f32 * scale).ceil() as u32).clamp(full.clamp(1, 2), full.clamp(1, 8))
+}
+
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 struct InteractorGpu {
@@ -681,14 +691,7 @@ impl VegetationRenderer {
                 if count == 0 {
                     continue;
                 }
-                let segments = if distance < settings.near * 1.2 {
-                    settings.segments
-                } else if distance < settings.near * 3.0 {
-                    settings.segments.saturating_sub(2).max(2)
-                } else {
-                    1
-                }
-                .clamp(1, 8);
+                let segments = blade_segments(settings.segments, distance, settings.near);
                 let first = segments << 8;
                 let base = (tile as u32) << 16;
                 self.draws.push(Draw {
@@ -1162,6 +1165,23 @@ fn plant_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blade_segments_fall_with_distance() {
+        // Cinematic: six segments, 10 m near distance.
+        assert_eq!(blade_segments(6, 1.0, 10.0), 6);
+        assert_eq!(blade_segments(6, 2.5, 10.0), 6);
+        let mut last = 6;
+        for metres in [4.0, 8.0, 15.0, 25.0, 29.0] {
+            let segments = blade_segments(6, metres, 10.0);
+            assert!((2..=last).contains(&segments), "{metres} m: {segments}");
+            last = segments;
+        }
+        assert_eq!(blade_segments(6, 30.0, 10.0), 1);
+        // Low tiers never exceed their own count.
+        assert_eq!(blade_segments(2, 1.0, 3.0), 2);
+        assert_eq!(blade_segments(1, 1.0, 3.0), 1);
+    }
 
     #[test]
     fn uniform_layout_matches_the_wgsl_struct() {

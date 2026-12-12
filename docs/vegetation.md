@@ -12,7 +12,7 @@ New scatter layers inherit the grass exclusion, then an existing scatter exclusi
 
 ## Grass and scatter
 
-Enable Grass in Vegetation. Density is the number of candidate blades per square metre at full coverage. Set the root and tip colors, height range in metres, blade width, stiffness and dry patch amount. Grass uses 4 m tiles. The renderer reduces segment count and density with distance, widening distant blades to preserve coverage.
+Enable Grass in Vegetation. Density is the number of candidate blades per square metre at full coverage. Set the root and tip colors, height range in metres, blade width, stiffness and dry patch amount. Grass uses 4 m tiles. The renderer reduces density with distance and widens distant blades to preserve coverage. Blades keep their full segment count within a quarter of the near distance. Beyond that the count falls with projected size, to at least two, until three near distances, where blades become single triangles.
 
 Add Fern, Flower or Bush layers independently. They use 8 m tiles. Density, slope in degrees, height in metres, blend widths, clumping, patch size and seed control placement for both grass and scatter. Changing a seed redistributes plants. Changing a model set preserves root positions. Increasing stiffness reduces wind sway. Moving interactors stamp a field which recovers over time.
 
