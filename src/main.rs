@@ -18,6 +18,7 @@ mod quality;
 mod render;
 mod runtime;
 mod scene;
+mod scripting;
 mod shadow;
 mod showcase;
 mod storage;
@@ -82,6 +83,8 @@ struct FrameworkEngine {
     /// The editor camera from before Play, restored on Stop.
     play_camera: Option<Camera>,
     last_tick: Option<Instant>,
+    /// The project folder scripts are loaded from, shared with the script system.
+    script_root: scripting::ScriptRoot,
 }
 
 impl FrameworkEngine {
@@ -100,6 +103,7 @@ impl FrameworkEngine {
             Scene::demo()
         };
         let camera = Camera::default();
+        let script_root = scripting::ScriptRoot::new(scripting::project_root(None));
         let mut renderer = Renderer::new(state, &geometry);
         let viewport = renderer.render(View {
             size: [1, 1],
@@ -135,10 +139,11 @@ impl FrameworkEngine {
             captured_frames: 0,
             history: History::default(),
             baseline: Scene::empty(),
-            runtime: builtin_runtime(),
+            runtime: builtin_runtime(&script_root),
             input: Input::default(),
             play_camera: None,
             last_tick: None,
+            script_root,
         };
         app.baseline = app.scene.clone();
         let default_scene = !launch.benchmark
@@ -183,6 +188,8 @@ impl FrameworkEngine {
         match (command, self.runtime.state()) {
             (PlayCommand::Play, runtime::PlayState::Editing) => {
                 self.play_camera = Some(self.camera);
+                self.script_root
+                    .set(scripting::project_root(self.project.path.as_deref()));
                 let world = World {
                     scene: &mut self.scene,
                     assets: &self.project.assets,
@@ -881,9 +888,13 @@ impl eframe::App for FrameworkEngine {
 }
 
 /// The play-mode runtime with every gameplay system, in update order.
-fn builtin_runtime() -> Runtime {
+fn builtin_runtime(script_root: &scripting::ScriptRoot) -> Runtime {
+    let (script_events, scripts) = scripting::systems(script_root);
     let mut runtime = Runtime::default();
+    // First, so scripts can tell this frame's events from the previous frame's.
+    runtime.register(Box::new(script_events));
     runtime.register(Box::new(behaviours::Behaviours));
+    runtime.register(Box::new(scripts));
     runtime
 }
 
