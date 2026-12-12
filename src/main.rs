@@ -1,4 +1,6 @@
 mod ai;
+#[allow(dead_code, reason = "wired up step by step")]
+mod animation;
 mod ao;
 mod assets;
 mod audio;
