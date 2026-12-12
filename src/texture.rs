@@ -166,6 +166,10 @@ impl TextureImage {
         Self::from_bytes(bytes)
     }
 
+    pub(crate) fn source_bytes(&self) -> &[u8] {
+        &self.encoded
+    }
+
     pub fn decode(&self) -> image::ImageResult<image::RgbaImage> {
         Ok(self.read_pixels()?.into_rgba8())
     }
