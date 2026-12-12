@@ -75,11 +75,14 @@ pub fn run(args: impl IntoIterator<Item = String>) -> Option<i32> {
     }
     args.next();
     let result = match command.as_str() {
-        "tools" => {
-            let list: Vec<Value> = registry().iter().map(|tool| tool.describe()).collect();
-            print_json(&Value::Array(list));
-            Ok(0)
-        }
+        "tools" => match args.next() {
+            Some(extra) => Err(format!("Unknown argument {extra}")),
+            None => {
+                let list: Vec<Value> = registry().iter().map(|tool| tool.describe()).collect();
+                print_json(&Value::Array(list));
+                Ok(0)
+            }
+        },
         "tool" => parse(&mut args, true).and_then(run_tool),
         "mcp" => parse(&mut args, false).and_then(run_mcp),
         "docs" => parse(&mut args, false).and_then(run_docs),
