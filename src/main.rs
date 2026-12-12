@@ -24,6 +24,7 @@ mod quality;
 mod render;
 mod runtime;
 mod scene;
+mod scripting;
 mod shadow;
 mod showcase;
 mod storage;
@@ -119,6 +120,8 @@ struct FrameworkEngine {
     ui_capture: Option<PathBuf>,
     ui_frames: u32,
     audio: audio::AudioMixer,
+    /// The project folder scripts are loaded from, shared with the script system.
+    script_root: scripting::ScriptRoot,
 }
 
 impl FrameworkEngine {
@@ -141,6 +144,7 @@ impl FrameworkEngine {
             physics::demo::add_falling_objects(&mut scene);
         }
         let camera = Camera::default();
+        let script_root = scripting::ScriptRoot::new(scripting::project_root(None));
         let mut renderer = Renderer::new(state, &geometry);
         let audio = audio::AudioMixer::with_default_device();
         let viewport = renderer.render(View {
@@ -187,13 +191,14 @@ impl FrameworkEngine {
             captured_frames: 0,
             history: History::default(),
             baseline: Scene::empty(),
-            runtime: builtin_runtime(&audio),
+            runtime: builtin_runtime(&audio, &script_root),
             input: Input::default(),
             play_camera: None,
             last_tick: None,
             ui_capture: ui_args.capture,
             ui_frames: 0,
             audio,
+            script_root,
         };
         app.baseline = app.scene.clone();
         let default_scene = !launch.benchmark
@@ -247,6 +252,8 @@ impl FrameworkEngine {
         match (command, self.runtime.state()) {
             (PlayCommand::Play, runtime::PlayState::Editing) => {
                 self.play_camera = Some(self.camera);
+                self.script_root
+                    .set(scripting::project_root(self.project.path.as_deref()));
                 let world = World {
                     scene: &mut self.scene,
                     assets: &self.project.assets,
@@ -1092,9 +1099,14 @@ impl FrameworkEngine {
 }
 
 /// The play-mode runtime with every gameplay system, in update order.
-fn builtin_runtime(audio: &audio::AudioMixer) -> Runtime {
+fn builtin_runtime(audio: &audio::AudioMixer, script_root: &scripting::ScriptRoot) -> Runtime {
+    let (script_events, scripts) = scripting::systems(script_root);
     let mut runtime = Runtime::default();
+    // First, so scripts can tell this frame's events from the previous frame's.
+    runtime.register(Box::new(script_events));
     runtime.register(Box::new(behaviours::Behaviours));
+    // Scripts send requests that physics and audio handle in the same frame.
+    runtime.register(Box::new(scripts));
     runtime.register(Box::new(physics::Physics::default()));
     // Last, so it sees the PlaySound requests other systems made this frame.
     runtime.register(Box::new(audio::AudioSystem::new(audio.engine())));

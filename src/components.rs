@@ -32,6 +32,7 @@ static GROUPS: &[&[ComponentInfo]] = &[
     crate::behaviours::COMPONENTS,
     crate::physics::COMPONENTS,
     crate::audio::COMPONENTS,
+    crate::scripting::COMPONENTS,
 ];
 
 /// Every component type the engine knows.

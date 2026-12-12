@@ -19,6 +19,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 half = { version = "2", features = ["bytemuck"] }
 rapier3d = "0.36"
 kira = { version = "0.12.6", default-features = false, features = ["cpal", "wav", "ogg", "vorbis", "flac", "mp3", "pcm"] }
+rhai = { version = "1.27", features = ["serde", "debugging"] }
 egui_dock = { version = "0.18", features = ["serde"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
