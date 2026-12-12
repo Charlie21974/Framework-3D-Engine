@@ -180,6 +180,8 @@ pub struct CompiledMaterial {
     pub textures: Vec<TextureBinding>,
     /// The material reads `input.time` and changes every frame.
     pub uses_time: bool,
+    /// A wired or non-opaque Output opacity needs cutout passes.
+    pub uses_opacity: bool,
 }
 
 /// Inferred pin types for the whole graph.
@@ -260,6 +262,10 @@ fn analyze(graph: &MaterialGraph) -> Typing {
     for (&(target, _), &(source, _)) in &links {
         *indegree.entry(target).or_default() += 1;
         downstream.entry(source).or_default().push(target);
+    }
+    // HashMap iteration order must not change shader source or texture binding order.
+    for children in downstream.values_mut() {
+        children.sort_unstable();
     }
     let mut ready: VecDeque<NodeId> = graph
         .nodes
@@ -417,6 +423,7 @@ pub fn output_types(graph: &MaterialGraph) -> HashMap<(NodeId, usize), PinType> 
 }
 
 /// Every problem in the graph, without generating code.
+#[cfg(test)]
 pub fn validate(graph: &MaterialGraph) -> Vec<CompileError> {
     match compile(graph, &CompileOptions::default()) {
         Ok(_) => Vec::new(),
@@ -818,11 +825,18 @@ pub fn compile(
             "Generated WGSL failed validation (this is a codegen bug):\n{message}"
         ))]);
     }
+    let node = graph.node(output).expect("validated output");
+    let opacity = node
+        .kind
+        .input_index("opacity")
+        .expect("output has opacity");
     Ok(CompiledMaterial {
         wgsl,
         bind_group: group,
         textures: generator.textures,
         uses_time: generator.uses_time,
+        uses_opacity: generator.links.contains_key(&(output, opacity))
+            || node.input_value(opacity).is_some_and(|v| v[0] < 1.0),
     })
 }
 

@@ -1,19 +1,20 @@
 //! Node-based materials: a typed graph saved as `.fwmat` JSON, compiled to a WGSL
 //! `material_surface` function, edited in an egui node editor with a live wgpu preview.
 //!
-//! The Material Editor panel (Window > Material Editor) edits and previews graphs. Rendering
-//! compiled graphs on scene objects is the next step.
-
-// The graph API is ahead of its users: the renderer integration (compiled materials on scene
-// objects) is still to come, and it will use MaterialEditor::compiled and current_path.
-#![allow(
-    dead_code,
-    reason = "MaterialEditor::compiled/current_path and graph helpers are the engine API; their users arrive when compiled graphs render on scene objects"
-)]
+//! Saved graphs can override the surface of any mesh entity.
 
 pub mod canvas;
 pub mod compile;
+pub mod component;
+#[allow(
+    dead_code,
+    reason = "Editor integration API includes headless and test-only operations"
+)]
 pub mod editor;
+#[allow(
+    dead_code,
+    reason = "Standalone graph file helpers complement the bounded editor loader"
+)]
 pub mod graph;
 pub mod preview;
 pub mod samples;

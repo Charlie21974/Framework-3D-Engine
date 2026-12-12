@@ -31,7 +31,7 @@ struct Frame {
     shadow_range: vec4<f32>,
     // xy: render size, zw: reciprocal size.
     screen: vec4<f32>,
-    // x: screen-space lighting texture valid, y: HDRI intensity relative to the sun.
+    // x: screen-space lighting texture valid, y: HDRI intensity relative to the sun, z: material time in seconds.
     effects: vec4<f32>,
     // rgb: sun color before intensity, w: ambient source (0 procedural, 1 HDRI, 2 sky module).
     sun_color: vec4<f32>,

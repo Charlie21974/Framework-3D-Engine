@@ -25,7 +25,7 @@ struct Frame {
     shadow_range: vec4<f32>,
     // xy: render size, zw: reciprocal size.
     screen: vec4<f32>,
-    // x: screen-space lighting texture valid, y: HDRI intensity relative to the sun.
+    // x: screen-space lighting texture valid, y: HDRI intensity relative to the sun, z: material time in seconds.
     effects: vec4<f32>,
     // rgb: sun color before intensity, w: ambient source (0 procedural, 1 HDRI, 2 sky module).
     sun_color: vec4<f32>,
@@ -56,6 +56,7 @@ struct Surface {
     @location(2) @interpolate(flat) color_metallic: vec4<f32>,
     @location(3) @interpolate(flat) roughness_selected: vec2<f32>,
     @location(4) uv: vec2<f32>,
+    // Graph local varyings
 };
 
 struct Depth {
@@ -103,6 +104,7 @@ fn mesh_vs(input: Vertex) -> Surface {
         input.color_metallic,
         input.roughness_selected,
         input.uv,
+        // Graph local values
     );
 }
 
@@ -288,6 +290,35 @@ fn surface_normal(input: Surface, geometry_normal: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(normal, variance);
 }
 
+struct ShadingSurface {
+    normal_sample: vec4<f32>,
+    base: vec3<f32>,
+    metallic: f32,
+    roughness: f32,
+    occlusion: f32,
+    emissive: vec3<f32>,
+    alpha: f32,
+    cutoff: f32,
+};
+
+fn fetch_surface(input: Surface, geometry_normal: vec3<f32>) -> ShadingSurface {
+    let normal_sample = surface_normal(input, geometry_normal);
+    var texel = vec4<f32>(1.0);
+    var packed = vec4<f32>(1.0);
+    var occlusion = 1.0;
+    if material.x > 0.5 {
+        texel = textureSample(base_map, material_sampler, input.uv);
+        packed = textureSample(metal_rough_map, material_sampler, input.uv);
+        occlusion = mix(1.0, textureSample(occlusion_map, material_sampler, input.uv).r, clamp(material.z, 0.0, 1.0));
+    }
+    let base = srgb_to_linear(input.color_metallic.rgb) * texel.rgb;
+    let metallic = clamp(input.color_metallic.a * packed.b, 0.0, 1.0);
+    let roughness = clamp(input.roughness_selected.x * packed.g, 0.052, 1.0);
+    return ShadingSurface(normal_sample, base, metallic, roughness, occlusion,
+        vec3<f32>(0.0), texel.a, material.w);
+}
+// End material fetch
+
 fn sky_radiance(direction: vec3<f32>, blur: f32) -> vec3<f32> {
     let haze = clamp((frame.atmosphere.y - 1.0) / 7.0, 0.0, 1.0);
     let elevation = clamp(direction.y, -1.0, 1.0);
@@ -388,8 +419,13 @@ fn indirect_light(
 @fragment
 fn mesh_fs(input: Surface) -> @location(0) vec4<f32> {
     let geometry_normal = normalize(input.normal);
-    let normal_sample = surface_normal(input, geometry_normal);
+    let surface = fetch_surface(input, geometry_normal);
+    let normal_sample = surface.normal_sample;
     let normal = normal_sample.xyz;
+    let base = surface.base;
+    let metallic = surface.metallic;
+    let roughness = surface.roughness;
+    let occlusion = surface.occlusion;
     let to_eye = frame.eye.xyz - input.position;
     let distance = max(length(to_eye), 0.0001);
     let view = to_eye / distance;
@@ -401,17 +437,6 @@ fn mesh_fs(input: Surface) -> @location(0) vec4<f32> {
     let cos_half = clamp(dot(normal, halfway), 0.0, 1.0);
     let view_half = clamp(dot(view, halfway), 0.0, 1.0);
 
-    var texel = vec4<f32>(1.0);
-    var packed = vec4<f32>(1.0);
-    var occlusion = 1.0;
-    if material.x > 0.5 {
-        texel = textureSample(base_map, material_sampler, input.uv);
-        packed = textureSample(metal_rough_map, material_sampler, input.uv);
-        occlusion = mix(1.0, textureSample(occlusion_map, material_sampler, input.uv).r, clamp(material.z, 0.0, 1.0));
-    }
-    let base = srgb_to_linear(input.color_metallic.rgb) * texel.rgb;
-    let metallic = clamp(input.color_metallic.a * packed.b, 0.0, 1.0);
-    let roughness = clamp(input.roughness_selected.x * packed.g, 0.052, 1.0);
     let base_reflectance = mix(vec3<f32>(0.04), base, metallic);
     let diffuse_color = (1.0 - metallic) * base;
 
@@ -422,7 +447,7 @@ fn mesh_fs(input: Surface) -> @location(0) vec4<f32> {
     let linear_roughness = roughness * roughness;
     let alpha_squared = min(linear_roughness * linear_roughness + variance, 1.0);
     let filtered_roughness = sqrt(sqrt(alpha_squared));
-    if material.w >= 0.0 && texel.a < material.w {
+    if surface.cutoff >= 0.0 && surface.alpha < surface.cutoff {
         discard;
     }
 
@@ -480,7 +505,7 @@ fn mesh_fs(input: Surface) -> @location(0) vec4<f32> {
     if frame.atmosphere.z < 0.0 {
         haze = physical_haze(-view);
     }
-    let shaded = mix(haze, direct + indirect, transmission) + selection;
+    let shaded = mix(haze, direct + indirect + surface.emissive, transmission) + selection;
     return vec4<f32>(clamp(shaded, vec3<f32>(0.0), vec3<f32>(256.0)), 1.0);
 }
 

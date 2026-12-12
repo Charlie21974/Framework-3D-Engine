@@ -32,6 +32,7 @@ static GROUPS: &[&[ComponentInfo]] = &[
     crate::behaviours::COMPONENTS,
     crate::animation::system::COMPONENTS,
     crate::physics::COMPONENTS,
+    crate::material_graph::component::COMPONENTS,
     crate::audio::COMPONENTS,
     crate::scripting::COMPONENTS,
 ];
