@@ -196,7 +196,10 @@ struct Typing {
 }
 
 /// Index of the link feeding each (node, input index).
-fn input_links(graph: &MaterialGraph, errors: &mut Vec<CompileError>) -> HashMap<(NodeId, usize), (NodeId, usize)> {
+fn input_links(
+    graph: &MaterialGraph,
+    errors: &mut Vec<CompileError>,
+) -> HashMap<(NodeId, usize), (NodeId, usize)> {
     let mut map = HashMap::new();
     for link in &graph.links {
         let (Some(source), Some(target)) = (graph.node(link.from.node), graph.node(link.to.node))
@@ -221,7 +224,10 @@ fn input_links(graph: &MaterialGraph, errors: &mut Vec<CompileError>) -> HashMap
             ));
             continue;
         };
-        if map.insert((target.id, input), (source.id, output)).is_some() {
+        if map
+            .insert((target.id, input), (source.id, output))
+            .is_some()
+        {
             errors.push(CompileError::node(
                 target.id,
                 format!("Input '{}' has more than one wire.", link.to.pin),
@@ -248,7 +254,8 @@ fn analyze(graph: &MaterialGraph) -> Typing {
     let links = input_links(graph, &mut typing.graph_errors);
 
     // Kahn's algorithm; whatever is left over sits on a cycle.
-    let mut indegree: HashMap<NodeId, usize> = graph.nodes.iter().map(|node| (node.id, 0)).collect();
+    let mut indegree: HashMap<NodeId, usize> =
+        graph.nodes.iter().map(|node| (node.id, 0)).collect();
     let mut downstream: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
     for (&(target, _), &(source, _)) in &links {
         *indegree.entry(target).or_default() += 1;
@@ -338,13 +345,19 @@ fn analyze(graph: &MaterialGraph) -> Typing {
                     let Some(count) = source_type.components() else {
                         typing.node_errors.push(CompileError::node(
                             id,
-                            format!("{}: {} can't take a texture.", node.kind.title(), spec.label),
+                            format!(
+                                "{}: {} can't take a texture.",
+                                node.kind.title(),
+                                spec.label
+                            ),
                         ));
                         clean = false;
                         continue;
                     };
                     match widest {
-                        Some((widest_count, label, ty)) if widest_count > 1 && count > 1 && count != widest_count => {
+                        Some((widest_count, label, ty))
+                            if widest_count > 1 && count > 1 && count != widest_count =>
+                        {
                             typing.node_errors.push(CompileError::node(
                                 id,
                                 format!(
@@ -470,7 +483,9 @@ impl Generator<'_> {
                 let value = node.input_value(index).unwrap_or_default();
                 match spec.kind {
                     PinKind::Fixed(ty) => convert(constant(ty, value), ty, target),
-                    PinKind::Generic => convert(constant(PinType::Float, value), PinType::Float, target),
+                    PinKind::Generic => {
+                        convert(constant(PinType::Float, value), PinType::Float, target)
+                    }
                 }
             }
             InputDefault::Uv => "input.uv".to_string(),
@@ -504,7 +519,12 @@ impl Generator<'_> {
     /// Emit a node, returning one expression per output.
     fn emit(&mut self, node: &Node) -> Vec<String> {
         let id = node.id;
-        let generic = self.typing.generic.get(&id).copied().unwrap_or(PinType::Float);
+        let generic = self
+            .typing
+            .generic
+            .get(&id)
+            .copied()
+            .unwrap_or(PinType::Float);
         let mut inputs = Vec::new();
         for index in 0..node.kind.inputs().len() {
             if node.kind.inputs()[index].kind != PinKind::Fixed(PinType::Texture) {
@@ -519,7 +539,9 @@ impl Generator<'_> {
         let one = constant(generic, [1.0; 4]);
         match &node.kind {
             NodeKind::Float { value } => vec![lit(*value)],
-            NodeKind::Vector2 { value } => vec![constant(PinType::Vec2, [value[0], value[1], 0.0, 0.0])],
+            NodeKind::Vector2 { value } => {
+                vec![constant(PinType::Vec2, [value[0], value[1], 0.0, 0.0])]
+            }
             NodeKind::Vector3 { value } => {
                 vec![constant(PinType::Vec3, [value[0], value[1], value[2], 0.0])]
             }
@@ -568,7 +590,10 @@ impl Generator<'_> {
             NodeKind::Subtract => vec![format!("({} - {})", inputs[0], inputs[1])],
             NodeKind::Multiply => vec![format!("({} * {})", inputs[0], inputs[1])],
             NodeKind::Lerp => vec![format!("mix({}, {}, {})", inputs[0], inputs[1], inputs[2])],
-            NodeKind::Clamp => vec![format!("clamp({}, {}, {})", inputs[0], inputs[1], inputs[2])],
+            NodeKind::Clamp => vec![format!(
+                "clamp({}, {}, {})",
+                inputs[0], inputs[1], inputs[2]
+            )],
             NodeKind::Power => vec![format!("pow(max({}, {zero}), {})", inputs[0], inputs[1])],
             NodeKind::OneMinus => vec![format!("({one} - {})", inputs[0])],
             NodeKind::Dot => vec![if generic == PinType::Float {
@@ -640,7 +665,13 @@ impl Generator<'_> {
             }
             NodeKind::Output => {
                 let names = [
-                    "base_color", "metallic", "roughness", "normal", "ao", "emissive", "opacity",
+                    "base_color",
+                    "metallic",
+                    "roughness",
+                    "normal",
+                    "ao",
+                    "emissive",
+                    "opacity",
                 ];
                 for (name, expression) in names.iter().zip(&inputs) {
                     self.line(&format!("let out_{name} = {expression};"));
@@ -688,7 +719,9 @@ pub fn compile(
     let output = match outputs.as_slice() {
         [output] => Some(*output),
         [] => {
-            errors.push(CompileError::graph("The graph has no Material Output node."));
+            errors.push(CompileError::graph(
+                "The graph has no Material Output node.",
+            ));
             None
         }
         _ => {
@@ -698,7 +731,9 @@ pub fn compile(
             None
         }
     };
-    let used = output.map(|output| reachable(graph, output)).unwrap_or_default();
+    let used = output
+        .map(|output| reachable(graph, output))
+        .unwrap_or_default();
     errors.extend(
         typing
             .node_errors
@@ -794,7 +829,8 @@ pub fn compile(
 /// Parse and validate WGSL with naga, the same front end wgpu uses.
 pub fn validate_wgsl(source: &str) -> Result<(), String> {
     use wgpu::naga;
-    let module = naga::front::wgsl::parse_str(source).map_err(|error| error.emit_to_string(source))?;
+    let module =
+        naga::front::wgsl::parse_str(source).map_err(|error| error.emit_to_string(source))?;
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::default(),

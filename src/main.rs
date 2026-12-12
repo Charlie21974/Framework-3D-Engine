@@ -132,6 +132,7 @@ struct FrameworkEngine {
     script_root: scripting::ScriptRoot,
     /// The Script Editor panel's open file, buffer and runtime error lines.
     script_panel: scripting::ScriptPanel,
+    material_editor: material_graph::MaterialEditor,
     /// The live AI bridge and the AI panel's state.
     ai: ai::Live,
 }
@@ -216,6 +217,7 @@ impl FrameworkEngine {
             audio,
             script_root,
             script_panel: scripting::ScriptPanel::default(),
+            material_editor: material_graph::MaterialEditor::new(cc.wgpu_render_state.as_ref()),
         };
         app.baseline = app.scene.clone();
         let default_scene = !launch.benchmark
@@ -1108,6 +1110,11 @@ impl eframe::App for FrameworkEngine {
                     }),
                     ui::Extension::new("script_editor", "Script Editor", |ui, scene, selected| {
                         self.script_panel.ui(ui, &self.script_root, scene, selected)
+                    }),
+                    ui::Extension::new("material_editor", "Material Editor", |ui, _, _| {
+                        // Graph edits are file edits (.fwmat), not scene edits.
+                        self.material_editor.ui(ui, &self.script_root.get());
+                        false
                     }),
                     ui::Extension::new("ai", "AI Operations", |ui, _, _| {
                         // The panel only reports; AI edits reach the scene through History.

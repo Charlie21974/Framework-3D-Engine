@@ -632,9 +632,10 @@ impl NodeKind {
         ];
         const TRIPLANAR: &[OutputSpec] = &[out("rgb", "RGB", VEC3), out("rgba", "RGBA", VEC4)];
         match self {
-            NodeKind::Float { .. } | NodeKind::Time | NodeKind::Fresnel | NodeKind::Noise { .. } => {
-                FLOAT_OUT
-            }
+            NodeKind::Float { .. }
+            | NodeKind::Time
+            | NodeKind::Fresnel
+            | NodeKind::Noise { .. } => FLOAT_OUT,
             NodeKind::Vector2 { .. } | NodeKind::Uv { .. } => VEC2_OUT,
             NodeKind::Vector3 { .. }
             | NodeKind::WorldPosition
@@ -812,8 +813,12 @@ impl MaterialGraph {
     /// Check that a wire may be drawn: the pins exist, the types are compatible with
     /// what currently flows out of `from`, and it would not close a cycle.
     pub fn can_connect(&self, from: &Endpoint, to: &Endpoint) -> Result<(), String> {
-        let source = self.node(from.node).ok_or("The source node does not exist.")?;
-        let target = self.node(to.node).ok_or("The target node does not exist.")?;
+        let source = self
+            .node(from.node)
+            .ok_or("The source node does not exist.")?;
+        let target = self
+            .node(to.node)
+            .ok_or("The target node does not exist.")?;
         source
             .kind
             .output_index(&from.pin)
@@ -876,7 +881,8 @@ impl MaterialGraph {
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let text = self.to_json()?;
-        std::fs::write(path, text).map_err(|error| format!("Could not save {}: {error}", path.display()))
+        std::fs::write(path, text)
+            .map_err(|error| format!("Could not save {}: {error}", path.display()))
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {

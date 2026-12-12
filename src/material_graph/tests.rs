@@ -30,7 +30,8 @@ fn assert_compiles(graph: &MaterialGraph) -> super::compile::CompiledMaterial {
     let compiled = compile(graph, &CompileOptions::default())
         .unwrap_or_else(|errors| panic!("{} failed: {errors:#?}", graph.name));
     let host = format!("{}{TEST_HOST}", compiled.wgsl);
-    validate_wgsl(&host).unwrap_or_else(|error| panic!("{} host failed:\n{error}\n{host}", graph.name));
+    validate_wgsl(&host)
+        .unwrap_or_else(|error| panic!("{} host failed:\n{error}\n{host}", graph.name));
     compiled
 }
 
@@ -47,14 +48,22 @@ fn output(graph: &MaterialGraph) -> NodeId {
 #[test]
 fn default_graph_compiles() {
     let compiled = assert_compiles(&MaterialGraph::default());
-    assert!(compiled.wgsl.contains("fn material_surface(input: MaterialInput) -> MaterialSurface"));
+    assert!(
+        compiled
+            .wgsl
+            .contains("fn material_surface(input: MaterialInput) -> MaterialSurface")
+    );
     assert!(compiled.textures.is_empty());
     assert!(!compiled.uses_time);
 }
 
 #[test]
 fn sample_graphs_pass_naga_validation() {
-    for graph in [samples::starter(), samples::layered_ground(), samples::animated_rim()] {
+    for graph in [
+        samples::starter(),
+        samples::layered_ground(),
+        samples::animated_rim(),
+    ] {
         assert_compiles(&graph);
     }
 }
@@ -82,7 +91,12 @@ fn every_node_kind_generates_valid_wgsl() {
         let outputs = kind.outputs();
         if let Some(first) = outputs.first() {
             if first.kind == super::graph::PinKind::Fixed(PinType::Texture) {
-                let sample = graph.add_node(NodeKind::TextureSample { mode: SampleMode::Linear }, [0.0; 2]);
+                let sample = graph.add_node(
+                    NodeKind::TextureSample {
+                        mode: SampleMode::Linear,
+                    },
+                    [0.0; 2],
+                );
                 link(&mut graph, id, first.id, sample, "texture");
                 link(&mut graph, sample, "rgb", out, "base_color");
             } else {
@@ -92,7 +106,9 @@ fn every_node_kind_generates_valid_wgsl() {
                     link(&mut graph, id, spec.id, dot, "a");
                     let add = graph.add_node(NodeKind::Add, [0.0; 2]);
                     link(&mut graph, dot, "result", add, "a");
-                    if let Some(previous) = graph.link_into(&Endpoint::new(out, "roughness")).cloned() {
+                    if let Some(previous) =
+                        graph.link_into(&Endpoint::new(out, "roughness")).cloned()
+                    {
                         link(&mut graph, previous.from.node, &previous.from.pin, add, "b");
                     }
                     link(&mut graph, add, "result", out, "roughness");
@@ -121,14 +137,28 @@ fn float_splats_into_vectors() {
 fn generic_nodes_take_the_widest_input() {
     let mut graph = MaterialGraph::default();
     let out = output(&graph);
-    let color = graph.add_node(NodeKind::Color { value: [1.0, 0.5, 0.25, 1.0] }, [0.0; 2]);
-    let noise = graph.add_node(NodeKind::Noise { noise: NoiseKind::Gradient }, [0.0; 2]);
+    let color = graph.add_node(
+        NodeKind::Color {
+            value: [1.0, 0.5, 0.25, 1.0],
+        },
+        [0.0; 2],
+    );
+    let noise = graph.add_node(
+        NodeKind::Noise {
+            noise: NoiseKind::Gradient,
+        },
+        [0.0; 2],
+    );
     let multiply = graph.add_node(NodeKind::Multiply, [0.0; 2]);
     link(&mut graph, noise, "value", multiply, "a");
     link(&mut graph, color, "rgb", multiply, "b");
     link(&mut graph, multiply, "result", out, "base_color");
     let compiled = assert_compiles(&graph);
-    assert!(compiled.wgsl.contains(&format!("let n{multiply}_result: vec3<f32>")));
+    assert!(
+        compiled
+            .wgsl
+            .contains(&format!("let n{multiply}_result: vec3<f32>"))
+    );
     assert_eq!(
         super::compile::output_type(&graph, &Endpoint::new(multiply, "result")),
         Some(PinType::Vec3)
@@ -140,11 +170,19 @@ fn type_errors_are_reported() {
     // vec2 into a vec3 input: no implicit truncation or padding.
     let mut graph = MaterialGraph::default();
     let out = output(&graph);
-    let uv = graph.add_node(NodeKind::Uv { tiling: [1.0; 2], offset: [0.0; 2] }, [0.0; 2]);
-    assert!(graph
-        .connect(Endpoint::new(uv, "value"), Endpoint::new(out, "base_color"))
-        .unwrap_err()
-        .contains("expects vec3"));
+    let uv = graph.add_node(
+        NodeKind::Uv {
+            tiling: [1.0; 2],
+            offset: [0.0; 2],
+        },
+        [0.0; 2],
+    );
+    assert!(
+        graph
+            .connect(Endpoint::new(uv, "value"), Endpoint::new(out, "base_color"))
+            .unwrap_err()
+            .contains("expects vec3")
+    );
     // Bypass the editor check to make sure validation catches it too.
     graph.links.push(Link {
         from: Endpoint::new(uv, "value"),
@@ -153,7 +191,11 @@ fn type_errors_are_reported() {
     let errors = validate(&graph);
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].node, Some(out));
-    assert!(errors[0].message.contains("Base Color expects vec3 but receives vec2"));
+    assert!(
+        errors[0]
+            .message
+            .contains("Base Color expects vec3 but receives vec2")
+    );
 
     // Two different vector widths into one generic node.
     let mut graph = MaterialGraph::default();
@@ -169,37 +211,73 @@ fn type_errors_are_reported() {
     });
     let errors = validate(&graph);
     assert!(
-        errors.iter().any(|error| error.node == Some(add)
-            && error.message.contains("A is vec2 but B is vec3")),
+        errors
+            .iter()
+            .any(|error| error.node == Some(add)
+                && error.message.contains("A is vec2 but B is vec3")),
         "{errors:?}"
     );
     // The broken node does not cascade into an error on the output.
-    assert!(errors.iter().all(|error| error.node != Some(out)), "{errors:?}");
+    assert!(
+        errors.iter().all(|error| error.node != Some(out)),
+        "{errors:?}"
+    );
 
     // A texture into a math node, and a sampler with no texture.
     let mut graph = MaterialGraph::default();
     let out = output(&graph);
-    let texture = graph.add_node(NodeKind::Texture { path: String::new() }, [0.0; 2]);
+    let texture = graph.add_node(
+        NodeKind::Texture {
+            path: String::new(),
+        },
+        [0.0; 2],
+    );
     let multiply = graph.add_node(NodeKind::Multiply, [0.0; 2]);
-    assert!(graph
-        .connect(Endpoint::new(texture, "texture"), Endpoint::new(multiply, "a"))
-        .is_err());
+    assert!(
+        graph
+            .connect(
+                Endpoint::new(texture, "texture"),
+                Endpoint::new(multiply, "a")
+            )
+            .is_err()
+    );
     graph.links.push(Link {
         from: Endpoint::new(texture, "texture"),
         to: Endpoint::new(multiply, "a"),
     });
     link(&mut graph, multiply, "result", out, "roughness");
-    let sample = graph.add_node(NodeKind::TextureSample { mode: SampleMode::Color }, [0.0; 2]);
+    let sample = graph.add_node(
+        NodeKind::TextureSample {
+            mode: SampleMode::Color,
+        },
+        [0.0; 2],
+    );
     link(&mut graph, sample, "rgb", out, "base_color");
-    let messages: Vec<String> = validate(&graph).into_iter().map(|error| error.message).collect();
-    assert!(messages.iter().any(|m| m.contains("can't take a texture")), "{messages:?}");
-    assert!(messages.iter().any(|m| m.contains("Texture is not connected")), "{messages:?}");
+    let messages: Vec<String> = validate(&graph)
+        .into_iter()
+        .map(|error| error.message)
+        .collect();
+    assert!(
+        messages.iter().any(|m| m.contains("can't take a texture")),
+        "{messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("Texture is not connected")),
+        "{messages:?}"
+    );
 }
 
 #[test]
 fn stray_nodes_do_not_block_compilation() {
     let mut graph = MaterialGraph::default();
-    graph.add_node(NodeKind::TextureSample { mode: SampleMode::Color }, [0.0; 2]);
+    graph.add_node(
+        NodeKind::TextureSample {
+            mode: SampleMode::Color,
+        },
+        [0.0; 2],
+    );
     assert_compiles(&graph);
 }
 
@@ -215,10 +293,12 @@ fn cycles_are_rejected() {
         .connect(Endpoint::new(b, "result"), Endpoint::new(a, "a"))
         .unwrap_err();
     assert!(error.contains("cycle"));
-    assert!(graph
-        .connect(Endpoint::new(a, "result"), Endpoint::new(a, "b"))
-        .unwrap_err()
-        .contains("cycle"));
+    assert!(
+        graph
+            .connect(Endpoint::new(a, "result"), Endpoint::new(a, "b"))
+            .unwrap_err()
+            .contains("cycle")
+    );
 
     // A file could still contain one; validation must reject it.
     graph.links.push(Link {
@@ -236,8 +316,14 @@ fn cycles_are_rejected() {
     let mut graph = MaterialGraph::default();
     let a = graph.add_node(NodeKind::Add, [0.0; 2]);
     let b = graph.add_node(NodeKind::Add, [0.0; 2]);
-    graph.links.push(Link { from: Endpoint::new(a, "result"), to: Endpoint::new(b, "a") });
-    graph.links.push(Link { from: Endpoint::new(b, "result"), to: Endpoint::new(a, "a") });
+    graph.links.push(Link {
+        from: Endpoint::new(a, "result"),
+        to: Endpoint::new(b, "a"),
+    });
+    graph.links.push(Link {
+        from: Endpoint::new(b, "result"),
+        to: Endpoint::new(a, "a"),
+    });
     assert!(compile(&graph, &CompileOptions::default()).is_err());
 }
 
@@ -256,8 +342,16 @@ fn texture_bindings_follow_the_bind_group() {
     let compiled = compile(&graph, &CompileOptions { bind_group: 1 }).expect("compiles");
     assert_eq!(compiled.textures.len(), 2);
     assert_eq!(compiled.textures[0].binding, 1);
-    assert!(compiled.wgsl.contains("@group(1) @binding(0) var mg_sampler: sampler;"));
-    assert!(compiled.wgsl.contains("@group(1) @binding(2) var mg_texture_2: texture_2d<f32>;"));
+    assert!(
+        compiled
+            .wgsl
+            .contains("@group(1) @binding(0) var mg_sampler: sampler;")
+    );
+    assert!(
+        compiled
+            .wgsl
+            .contains("@group(1) @binding(2) var mg_texture_2: texture_2d<f32>;")
+    );
 }
 
 #[test]

@@ -70,8 +70,18 @@ pub fn layered_ground() -> MaterialGraph {
         },
         [-420.0, 200.0],
     );
-    let soil_sample = graph.add_node(NodeKind::TextureSample { mode: SampleMode::Color }, [-180.0, -160.0]);
-    let moss_sample = graph.add_node(NodeKind::TextureSample { mode: SampleMode::Color }, [-180.0, 160.0]);
+    let soil_sample = graph.add_node(
+        NodeKind::TextureSample {
+            mode: SampleMode::Color,
+        },
+        [-180.0, -160.0],
+    );
+    let moss_sample = graph.add_node(
+        NodeKind::TextureSample {
+            mode: SampleMode::Color,
+        },
+        [-180.0, 160.0],
+    );
     let noise = graph.add_node(
         NodeKind::Noise {
             noise: NoiseKind::Value,
@@ -114,16 +124,37 @@ pub fn animated_rim() -> MaterialGraph {
     ]);
     let fresnel = graph.add_node(NodeKind::Fresnel, [-300.0, 0.0]);
     let time = graph.add_node(NodeKind::Time, [-560.0, 160.0]);
-    let uv = graph.add_node(NodeKind::Uv { tiling: [6.0, 3.0], offset: [0.0, 0.0] }, [-560.0, 260.0]);
+    let uv = graph.add_node(
+        NodeKind::Uv {
+            tiling: [6.0, 3.0],
+            offset: [0.0, 0.0],
+        },
+        [-560.0, 260.0],
+    );
     let split = graph.add_node(NodeKind::Split, [-560.0, 360.0]);
     let combine = graph.add_node(NodeKind::Combine, [-300.0, 300.0]);
     let add = graph.add_node(NodeKind::Add, [-120.0, 300.0]);
-    let noise = graph.add_node(NodeKind::Noise { noise: NoiseKind::Gradient }, [60.0, 300.0]);
+    let noise = graph.add_node(
+        NodeKind::Noise {
+            noise: NoiseKind::Gradient,
+        },
+        [60.0, 300.0],
+    );
     let multiply = graph.add_node(NodeKind::Multiply, [60.0, 60.0]);
-    let tint = graph.add_node(NodeKind::Color { value: [0.2, 0.8, 1.6, 1.0] }, [60.0, -120.0]);
+    let tint = graph.add_node(
+        NodeKind::Color {
+            value: [0.2, 0.8, 1.6, 1.0],
+        },
+        [60.0, -120.0],
+    );
     let glow = graph.add_node(NodeKind::Multiply, [300.0, 0.0]);
     let world = graph.add_node(NodeKind::WorldPosition, [-800.0, 360.0]);
-    let up = graph.add_node(NodeKind::Vector3 { value: [0.0, 1.0, 0.0] }, [-800.0, 460.0]);
+    let up = graph.add_node(
+        NodeKind::Vector3 {
+            value: [0.0, 1.0, 0.0],
+        },
+        [-800.0, 460.0],
+    );
     let dot = graph.add_node(NodeKind::Dot, [-560.0, 480.0]);
     let clamp = graph.add_node(NodeKind::Clamp, [-300.0, 480.0]);
     graph

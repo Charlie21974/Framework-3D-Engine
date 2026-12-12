@@ -74,16 +74,16 @@ fn preview_hemisphere(direction: vec3<f32>) -> vec3<f32> {
 }
 
 @fragment
-fn preview_fs(varying: PreviewVarying) -> @location(0) vec4<f32> {
-    let normal = normalize(varying.normal);
-    let tangent = normalize(varying.tangent - normal * dot(varying.tangent, normal));
+fn preview_fs(frag: PreviewVarying) -> @location(0) vec4<f32> {
+    let normal = normalize(frag.normal);
+    let tangent = normalize(frag.tangent - normal * dot(frag.tangent, normal));
     var input: MaterialInput;
-    input.world_position = varying.position;
+    input.world_position = frag.position;
     input.world_normal = normal;
     input.world_tangent = tangent;
     input.world_bitangent = cross(normal, tangent);
-    input.view_direction = normalize(preview.eye.xyz - varying.position);
-    input.uv = varying.uv;
+    input.view_direction = normalize(preview.eye.xyz - frag.position);
+    input.uv = frag.uv;
     input.time = preview.params.x;
     let surface = material_surface(input);
 
@@ -138,11 +138,11 @@ fn background_vs(@builtin(vertex_index) index: u32) -> BackgroundVarying {
 }
 
 @fragment
-fn background_fs(varying: BackgroundVarying) -> @location(0) vec4<f32> {
+fn background_fs(frag: BackgroundVarying) -> @location(0) vec4<f32> {
     // A dim checkerboard so opacity is visible, with a soft vignette.
-    let cell = floor((varying.screen * 0.5 + 0.5) * 12.0);
+    let cell = floor((frag.screen * 0.5 + 0.5) * 12.0);
     let checker = (cell.x + cell.y) - 2.0 * floor((cell.x + cell.y) * 0.5);
-    let vignette = 1.0 - 0.35 * dot(varying.screen, varying.screen);
+    let vignette = 1.0 - 0.35 * dot(frag.screen, frag.screen);
     let base = mix(0.018, 0.03, checker) * vignette;
     return vec4<f32>(vec3<f32>(base), 1.0);
 }
@@ -175,7 +175,11 @@ fn sphere(segments: u32, rings: u32) -> (Vec<Vertex>, Vec<u32>) {
         for segment in 0..=segments {
             let u = segment as f32 / segments as f32;
             let phi = u * std::f32::consts::TAU;
-            let normal = [theta.sin() * phi.cos(), theta.cos(), theta.sin() * phi.sin()];
+            let normal = [
+                theta.sin() * phi.cos(),
+                theta.cos(),
+                theta.sin() * phi.sin(),
+            ];
             vertices.push(Vertex {
                 position: normal,
                 normal,
@@ -249,7 +253,12 @@ fn mip_chain(image: image::RgbaImage) -> Vec<image::RgbaImage> {
     levels
 }
 
-fn upload(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, image: image::RgbaImage) -> wgpu::TextureView {
+fn upload(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    image: image::RgbaImage,
+) -> wgpu::TextureView {
     let levels = mip_chain(image);
     let (width, height) = levels[0].dimensions();
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -302,6 +311,38 @@ fn checker() -> image::RgbaImage {
     })
 }
 
+/// Largest texture file the preview will open.
+const MAX_TEXTURE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Resolve a texture path inside `base`: relative, no `..`, no links out of the folder.
+fn confined_texture(base: &Path, path: &str) -> Result<PathBuf, String> {
+    let relative = Path::new(path);
+    if path.contains(':')
+        || !relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(format!(
+            "'{path}' must be a path inside the project folder (no absolute paths or '..')"
+        ));
+    }
+    let real_base = base
+        .canonicalize()
+        .map_err(|_| format!("the project folder {} was not found", base.display()))?;
+    let real = base
+        .join(relative)
+        .canonicalize()
+        .map_err(|_| format!("'{path}' was not found in the project folder"))?;
+    if !real.starts_with(&real_base) {
+        return Err(format!("'{path}' is outside the project folder"));
+    }
+    let metadata = std::fs::metadata(&real).map_err(|error| format!("'{path}': {error}"))?;
+    if !metadata.is_file() || metadata.len() > MAX_TEXTURE_BYTES {
+        return Err(format!("'{path}' is not a usable image file"));
+    }
+    Ok(real)
+}
+
 fn load_image(path: &Path) -> Result<image::RgbaImage, String> {
     let mut reader = image::ImageReader::open(path)
         .map_err(|error| error.to_string())?
@@ -311,7 +352,10 @@ fn load_image(path: &Path) -> Result<image::RgbaImage, String> {
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     reader.limits(limits);
-    Ok(reader.decode().map_err(|error| error.to_string())?.into_rgba8())
+    Ok(reader
+        .decode()
+        .map_err(|error| error.to_string())?
+        .into_rgba8())
 }
 
 impl MaterialPreview {
@@ -403,7 +447,12 @@ impl MaterialPreview {
             anisotropy_clamp: 8,
             ..Default::default()
         });
-        let fallback = Arc::new(upload(device, &state.queue, "Material preview checker", checker()));
+        let fallback = Arc::new(upload(
+            device,
+            &state.queue,
+            "Material preview checker",
+            checker(),
+        ));
         let extent = wgpu::Extent3d {
             width: PREVIEW_SIZE,
             height: PREVIEW_SIZE,
@@ -462,18 +511,28 @@ impl MaterialPreview {
     }
 
     /// Load (or reuse) a texture; falls back to a checkerboard with a warning.
-    fn texture(&mut self, path: &str, base: Option<&Path>, warnings: &mut Vec<String>) -> Arc<wgpu::TextureView> {
+    fn texture(
+        &mut self,
+        path: &str,
+        base: Option<&Path>,
+        warnings: &mut Vec<String>,
+    ) -> Arc<wgpu::TextureView> {
         if path.trim().is_empty() {
-            warnings.push("A Texture node has no file; the preview uses a checkerboard.".to_string());
+            warnings
+                .push("A Texture node has no file; the preview uses a checkerboard.".to_string());
             return self.fallback.clone();
         }
-        let mut full = PathBuf::from(path);
-        if full.is_relative()
-            && let Some(base) = base
-            && base.join(&full).exists()
-        {
-            full = base.join(full);
-        }
+        let full = match base {
+            // With a project folder, textures must live inside it.
+            Some(base) => match confined_texture(base, path) {
+                Ok(full) => full,
+                Err(error) => {
+                    warnings.push(format!("{error}; using a checkerboard."));
+                    return self.fallback.clone();
+                }
+            },
+            None => PathBuf::from(path),
+        };
         if let Some(view) = self.textures.get(&full) {
             return view.clone();
         }
@@ -484,7 +543,9 @@ impl MaterialPreview {
                 view
             }
             Err(error) => {
-                warnings.push(format!("Could not load '{path}' ({error}); using a checkerboard."));
+                warnings.push(format!(
+                    "Could not load '{path}' ({error}); using a checkerboard."
+                ));
                 self.fallback.clone()
             }
         }
@@ -516,28 +577,31 @@ impl MaterialPreview {
             label: Some("Material preview"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
-        let material_layout = (!views.is_empty()).then(|| {
-            let mut entries = vec![wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            }];
-            entries.extend(compiled.textures.iter().map(|texture| wgpu::BindGroupLayoutEntry {
-                binding: texture.binding,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            }));
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Material preview textures"),
-                entries: &entries,
-            })
-        });
+        let material_layout =
+            (!views.is_empty()).then(|| {
+                let mut entries = vec![wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                }];
+                entries.extend(compiled.textures.iter().map(|texture| {
+                    wgpu::BindGroupLayoutEntry {
+                        binding: texture.binding,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    }
+                }));
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Material preview textures"),
+                    entries: &entries,
+                })
+            });
         let group = material_layout.as_ref().map(|layout| {
             let mut entries = vec![wgpu::BindGroupEntry {
                 binding: 0,
@@ -609,7 +673,7 @@ impl MaterialPreview {
 
     /// Draw the sphere at `time` seconds into the preview texture.
     pub fn render(&mut self, time: f32) -> wgpu::SubmissionIndex {
-        let eye = Vec3::new(0.0, 0.35, 2.9);
+        let eye = Vec3::new(0.0, 0.4, 3.6);
         let view = Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
         let projection = Mat4::perspective_rh(36f32.to_radians(), 1.0, 0.1, 10.0);
         let light = Vec3::new(-0.55, 0.65, 0.55).normalize();
@@ -621,13 +685,15 @@ impl MaterialPreview {
         };
         let queue = &self.state.queue;
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
-        let target = self.target.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .state
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Material preview"),
-            });
+        let target = self
+            .target
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder =
+            self.state
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Material preview"),
+                });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Material preview"),
@@ -665,7 +731,8 @@ impl MaterialPreview {
     pub fn read_pixels(&self) -> image::RgbaImage {
         let device = &self.state.device;
         let row = PREVIEW_SIZE * 4;
-        let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded =
+            row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Material preview readback"),
             size: u64::from(padded * PREVIEW_SIZE),
