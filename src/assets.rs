@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     geometry::{Mesh, Vertex},
+    library::{self, LibrarySource, MapSlot},
     scene::Material,
 };
 
@@ -19,12 +20,19 @@ use crate::{
 mod texture;
 pub use texture::{SurfaceMaps, TextureImage};
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Asset {
     pub id: u32,
     pub name: String,
     pub format: String,
+    /// Empty in scene files for library-sourced assets; see `source`.
+    #[serde(default)]
     pub parts: Vec<AssetPart>,
+    /// Set for assets from the Framework Asset Library. Scene files then store
+    /// only this reference and reload the parts from the library on open.
+    /// User imports leave it `None` and stay embedded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<LibrarySource>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -44,7 +52,7 @@ pub fn import(path: &Path, id: u32) -> ImportResult<Asset> {
         .and_then(|extension| extension.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let (format, parts) = match extension.as_str() {
+    let (format, mut parts) = match extension.as_str() {
         "obj" => ("OBJ", import_obj(path)?),
         "gltf" => ("glTF", import_gltf(path)?),
         "glb" => ("GLB", import_gltf(path)?),
@@ -53,6 +61,7 @@ pub fn import(path: &Path, id: u32) -> ImportResult<Asset> {
     if parts.is_empty() {
         return Err(invalid("The model contains no triangle meshes.").into());
     }
+    apply_sibling_textures(path, &mut parts)?;
     let name = path
         .file_stem()
         .map(|name| name.to_string_lossy().into_owned())
@@ -63,7 +72,72 @@ pub fn import(path: &Path, id: u32) -> ImportResult<Asset> {
         name,
         format: format.into(),
         parts,
+        source: None,
     })
+}
+
+/// Texture folders searched beside a model: its own folder and `textures/`.
+fn sibling_material_sets(model: &Path) -> ImportResult<Vec<library::MaterialSet>> {
+    let directory = model.parent().unwrap_or_else(|| Path::new("."));
+    let mut sets = Vec::new();
+    for folder in [directory.to_path_buf(), directory.join("textures")] {
+        if folder.is_dir() {
+            sets.extend(library::scan_material_folder(&folder)?);
+        }
+    }
+    Ok(sets)
+}
+
+/// Parts without any texture binding but with texture coordinates pick up
+/// sibling textures recognised by name (see `library::classify`), matched to
+/// the part name, or the only material present.
+fn apply_sibling_textures(model: &Path, parts: &mut [AssetPart]) -> ImportResult<()> {
+    let needs_maps = |part: &AssetPart| {
+        part.maps.is_untextured()
+            && part
+                .mesh
+                .vertices
+                .iter()
+                .any(|vertex| vertex.uv != [0.0; 2])
+    };
+    if !parts.iter().any(needs_maps) {
+        return Ok(());
+    }
+    let sets = sibling_material_sets(model)?;
+    if sets.is_empty() {
+        return Ok(());
+    }
+    let cache = library::TextureCache::default();
+    for part in parts.iter_mut().filter(|part| needs_maps(part)) {
+        let Some(set) = library::match_material_set(&sets, &part.name) else {
+            continue;
+        };
+        let (material, maps) = library::material_from_files(&set.files, None, &cache)?;
+        part.material = material;
+        part.maps = maps;
+    }
+    Ok(())
+}
+
+/// For alpha-masked glTF materials whose color texture is a file without an
+/// alpha channel (Poly Haven's JPEG variants), find the sibling opacity map
+/// with the same material name (`fern_02_diff_1k.jpg` ->
+/// `fern_02_alpha_1k.png`) and merge it into the color alpha.
+fn sibling_opacity(color_file: &Path) -> Option<PathBuf> {
+    let directory = color_file.parent()?;
+    let name = color_file.file_name()?.to_str()?;
+    let color = library::classify(name).filter(|found| found.slot == MapSlot::Albedo)?;
+    std::fs::read_dir(directory)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .and_then(library::classify)
+                .is_some_and(|found| found.slot == MapSlot::Opacity && found.key == color.key)
+        })
 }
 
 fn import_obj(path: &Path) -> ImportResult<Vec<AssetPart>> {
@@ -305,10 +379,17 @@ fn import_gltf_mesh(
         });
         let (coord_set, uvs) = coord_and_uvs.unwrap_or_default();
         let same_set = |index| coord_set == Some(index);
-        let base_color = images.load(
-            base.filter(|map| same_set(map.tex_coord()))
-                .map(|map| map.texture().source()),
-        )?;
+        let base_source = base
+            .filter(|map| same_set(map.tex_coord()))
+            .map(|map| map.texture().source());
+        let masked = gltf_material.alpha_mode() == gltf::material::AlphaMode::Mask;
+        let base_color = match base_source.as_ref().filter(|_| masked) {
+            Some(source) => match images.with_sibling_opacity(source.clone())? {
+                Some(merged) => Some(merged),
+                None => images.load(base_source)?,
+            },
+            None => images.load(base_source)?,
+        };
         let normal_map = images.load(
             normal
                 .as_ref()
@@ -340,6 +421,7 @@ fn import_gltf_mesh(
                     (cutoff / bounded(alpha, 1.0, 0.0, 1.0).max(f32::EPSILON)).min(1.001)
                 },
             ),
+            ..SurfaceMaps::default()
         };
         let mesh = bake_mesh(positions, normals, uvs, indices, world)
             .map_err(|error| invalid(format!("{name}: {error}")))?;
@@ -364,6 +446,40 @@ struct GltfImages<'a> {
 }
 
 impl GltfImages<'_> {
+    /// The color image with a sibling opacity map merged into alpha, when the
+    /// image is an external JPEG (no alpha) and such a map exists.
+    fn with_sibling_opacity(
+        &mut self,
+        source: gltf::Image<'_>,
+    ) -> ImportResult<Option<Arc<TextureImage>>> {
+        // Merged images are cached under indices past the real image range.
+        let key = usize::MAX - source.index();
+        if let Some(texture) = self.loaded.get(&key) {
+            return Ok(Some(Arc::clone(texture)));
+        }
+        let gltf::image::Source::Uri { uri, .. } = source.source() else {
+            return Ok(None);
+        };
+        if uri.contains(':') || uri.starts_with("//") {
+            return Ok(None);
+        }
+        let color_file = self.directory.join(decode_relative_uri(uri)?);
+        let is_jpeg = color_file
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                matches!(extension.to_ascii_lowercase().as_str(), "jpg" | "jpeg")
+            });
+        let Some(opacity) = is_jpeg.then(|| sibling_opacity(&color_file)).flatten() else {
+            return Ok(None);
+        };
+        let mut pixels = TextureImage::from_file(&color_file)?.decode()?;
+        library::merge_alpha(&mut pixels, &TextureImage::from_file(&opacity)?.decode()?);
+        let merged = Arc::new(TextureImage::from_rgba(&pixels)?);
+        self.loaded.insert(key, Arc::clone(&merged));
+        Ok(Some(merged))
+    }
+
     fn load(&mut self, source: Option<gltf::Image<'_>>) -> ImportResult<Option<Arc<TextureImage>>> {
         let Some(source) = source else {
             return Ok(None);
