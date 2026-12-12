@@ -1,3 +1,4 @@
+mod ai;
 #[allow(
     dead_code,
     reason = "superseded by the dockable ui::content panel; kept for its owner"
@@ -122,6 +123,8 @@ struct FrameworkEngine {
     audio: audio::AudioMixer,
     /// The project folder scripts are loaded from, shared with the script system.
     script_root: scripting::ScriptRoot,
+    /// The live AI bridge and the AI panel's state.
+    ai: ai::Live,
 }
 
 impl FrameworkEngine {
@@ -187,6 +190,7 @@ impl FrameworkEngine {
             graphics: launch.settings,
             resolution: Resolution::default(),
             asset_pack: find_asset_pack(),
+            ai: ai::Live::start(&cc.egui_ctx, launch.capture.is_none() && !launch.benchmark),
             capture: launch.capture,
             captured_frames: 0,
             history: History::default(),
@@ -338,6 +342,61 @@ impl FrameworkEngine {
                 self.editor.console.error("Editor", message);
             } else {
                 self.editor.console.info("Editor", message);
+            }
+        }
+    }
+
+    /// Apply AI tool calls from the live bridge on the UI thread. Scene edits are recorded
+    /// in History as "AI: <tool>" by the tool layer.
+    fn serve_ai(&mut self, egui_ctx: &egui::Context) {
+        for call in self.ai.take_calls() {
+            let renderer = &self.renderer;
+            let mut capture = || renderer.read_display();
+            let supports = |asset: &Asset| renderer.supports_asset(asset);
+            let mut context = ai::EngineContext {
+                scene: &mut self.scene,
+                assets: &mut self.project.assets,
+                history: &mut self.history,
+                baseline: &mut self.baseline,
+                graphics: Some(&mut self.graphics),
+                runtime: &mut self.runtime,
+                geometry: &self.geometry,
+                camera: &mut self.camera,
+                play_camera: &mut self.play_camera,
+                scene_path: &mut self.project.path,
+                dirty: &mut self.project.dirty,
+                root: self.ai.root.clone(),
+                live: true,
+                capture: Some(&mut capture),
+                asset_check: Some(&supports),
+                effects: Vec::new(),
+                authorized: false,
+            };
+            self.ai.serve(&mut context, call);
+            let effects = std::mem::take(&mut context.effects);
+            for effect in effects {
+                match effect {
+                    ai::Effect::SceneReplaced => {
+                        let scene = std::mem::replace(&mut self.scene, Scene::empty());
+                        let assets = std::mem::take(&mut self.project.assets);
+                        let path = self.project.path.take();
+                        self.replace_scene(egui_ctx, scene, path, assets);
+                    }
+                    ai::Effect::PlayStarted => self.last_tick = None,
+                    ai::Effect::AtmosphereChanged => {
+                        if self.scene.atmosphere.environment
+                            && let Err(error) = self.load_environment()
+                        {
+                            self.project.error(format!("Panorama unavailable: {error}"));
+                        }
+                    }
+                }
+            }
+            if self
+                .selection
+                .is_some_and(|id| self.scene.entity(id).is_none())
+            {
+                self.selection = None;
             }
         }
     }
@@ -886,6 +945,7 @@ impl eframe::App for FrameworkEngine {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let now = Instant::now();
         self.receive_import();
+        self.serve_ai(ctx);
         let metrics = self.frames.metrics(
             self.renderer.adapter_name(),
             self.renderer.stats(),
@@ -911,13 +971,20 @@ impl eframe::App for FrameworkEngine {
                 camera: &self.camera,
                 geometry: &self.geometry,
                 gpu_sample: self.renderer.gpu_sample(),
-                extensions: vec![ui::Extension::new("audio", "Audio Mixer", |ui, _, _| {
-                    audio::mixer_ui(ui, &mut self.audio);
-                    ui.separator();
-                    audio::clip_preview_ui(ui, &mut self.audio);
-                    // Bus volumes are project state, not scene edits.
-                    false
-                })],
+                extensions: vec![
+                    ui::Extension::new("audio", "Audio Mixer", |ui, _, _| {
+                        audio::mixer_ui(ui, &mut self.audio);
+                        ui.separator();
+                        audio::clip_preview_ui(ui, &mut self.audio);
+                        // Bus volumes are project state, not scene edits.
+                        false
+                    }),
+                    ui::Extension::new("ai", "AI Operations", |ui, _, _| {
+                        // The panel only reports; AI edits reach the scene through History.
+                        ai::ai_ui(ui, &mut self.ai.panel);
+                        false
+                    }),
+                ],
             },
         );
         if let Some(command) = viewport.play {
@@ -1261,6 +1328,9 @@ fn window_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
+    if let Some(code) = ai::cli::run(std::env::args().skip(1)) {
+        std::process::exit(code);
+    }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let ui_args = UiArgs::extract(&mut args);
     let launch = ui_args.is_some().then(|| Launch::parse(args)).flatten();
