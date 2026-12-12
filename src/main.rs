@@ -1268,6 +1268,7 @@ impl FrameworkEngine {
 
 impl eframe::App for FrameworkEngine {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let _update_timer = performance::begin_update();
         // opt/threads: poll scene and library workers.
         if self.loading_scene(ctx) {
             return;

@@ -13,8 +13,11 @@ pub enum Stage {
     Terrain,
     Renderer,
     Ui,
+    /// From the end of one update to the start of the next: egui tessellation and painting,
+    /// presentation and anything else eframe does between frames.
+    Outside,
 }
-const LABELS: [&str; 9] = [
+const LABELS: [&str; 10] = [
     "Scripts",
     "Behaviours",
     "Animation",
@@ -24,12 +27,33 @@ const LABELS: [&str; 9] = [
     "Terrain sync",
     "Renderer",
     "UI",
+    "egui + present",
 ];
 #[derive(Default, Clone, Copy)]
 pub struct CpuTimes([Duration; LABELS.len()]);
 
 thread_local! {
     static CPU: std::cell::Cell<CpuTimes> = Default::default();
+    static LAST_END: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static GAP: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// Marks the end of an update call when dropped, so the gap until the next one is measured.
+pub struct UpdateTimer;
+
+impl Drop for UpdateTimer {
+    fn drop(&mut self) {
+        LAST_END.set(Some(Instant::now()));
+    }
+}
+
+/// Call first in update. The gap since the previous update is credited to the next sample.
+pub fn begin_update() -> UpdateTimer {
+    let now = Instant::now();
+    if let Some(end) = LAST_END.get() {
+        GAP.set(now - end);
+    }
+    UpdateTimer
 }
 
 impl CpuTimes {
@@ -49,6 +73,7 @@ pub fn cpu_times() -> CpuTimes {
 pub fn begin_frame(ui: Duration) {
     CPU.set(CpuTimes::default());
     record(Stage::Ui, ui);
+    record(Stage::Outside, GAP.get());
 }
 
 pub fn record(stage: Stage, elapsed: Duration) {
