@@ -3,6 +3,7 @@
 
 use std::{cell::RefCell, collections::HashMap, f32::consts::TAU};
 
+use eframe::egui;
 use glam::{Mat4, Quat, Vec3};
 
 use super::{
@@ -16,6 +17,31 @@ use crate::{
 };
 
 pub type Line = (Vec3, Vec3, [u8; 4]);
+
+/// Draw the optional physics overlay in the viewport, including occluded edges.
+pub fn paint_wireframes(painter: &egui::Painter, view_projection: Mat4, lines: Vec<Line>) {
+    let rect = painter.clip_rect();
+    let screen = |p: glam::Vec4| {
+        rect.center() + egui::vec2(p.x * rect.width(), -p.y * rect.height()) * (0.5 / p.w)
+    };
+    for (a, b, [r, g, blue, alpha]) in lines {
+        let mut a = view_projection * a.extend(1.0);
+        let mut b = view_projection * b.extend(1.0);
+        if a.z > b.z {
+            std::mem::swap(&mut a, &mut b);
+        }
+        if b.z < 0.0 || !a.is_finite() || !b.is_finite() {
+            continue;
+        }
+        if a.z < 0.0 {
+            a = a.lerp(b, -a.z / (b.z - a.z));
+        }
+        if a.w > 0.0 && b.w > 0.0 {
+            let color = egui::Color32::from_rgba_unmultiplied(r, g, blue, alpha);
+            painter.line_segment([screen(a), screen(b)], (1.0, color));
+        }
+    }
+}
 
 const DYNAMIC: [u8; 4] = [255, 170, 60, 255];
 const KINEMATIC: [u8; 4] = [90, 170, 255, 255];
@@ -41,7 +67,14 @@ pub fn debug_lines(scene: &Scene, geometry: &Geometry) -> Vec<Line> {
                 height: character.height,
                 ..data::Collider::default()
             };
-            capsule(&mut lines, &shape, Vec3::ONE, position, Quat::IDENTITY, CHARACTER);
+            capsule(
+                &mut lines,
+                &shape,
+                Vec3::ONE,
+                position,
+                Quat::IDENTITY,
+                CHARACTER,
+            );
             continue;
         }
         if let Some(Ok(collider)) = entity.component::<data::Collider>(data::COLLIDER) {
@@ -62,7 +95,13 @@ pub fn debug_lines(scene: &Scene, geometry: &Geometry) -> Vec<Line> {
                 Shape::Sphere => {
                     let radius = collider.radius * scale.max_element();
                     for (u, v) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::X)] {
-                        circle(&mut lines, position, rotation * u * radius, rotation * v * radius, color);
+                        circle(
+                            &mut lines,
+                            position,
+                            rotation * u * radius,
+                            rotation * v * radius,
+                            color,
+                        );
                     }
                 }
                 Shape::Capsule => capsule(&mut lines, &collider, scale, position, rotation, color),
@@ -174,16 +213,12 @@ fn capsule(
     }
 }
 
-fn mesh_edges(mesh: &Mesh) -> Vec<(Vec3, Vec3)> {
+fn mesh_edges(triangles: &[[u32; 3]], point: impl Fn(u32) -> Vec3) -> Vec<(Vec3, Vec3)> {
     let mut seen = std::collections::HashSet::new();
     let mut edges = Vec::new();
     let key = |p: Vec3| p.to_array().map(f32::to_bits);
-    for triangle in mesh.indices.as_chunks::<3>().0 {
-        let [a, b, c] = triangle.map(|i| {
-            mesh.vertices
-                .get(i as usize)
-                .map_or(Vec3::ZERO, |v| Vec3::from(v.position))
-        });
+    for triangle in triangles {
+        let [a, b, c] = triangle.map(&point);
         for (p, q) in [(a, b), (b, c), (c, a)] {
             let (kp, kq) = (key(p), key(q));
             if seen.insert(if kp < kq { (kp, kq) } else { (kq, kp) }) {
@@ -197,24 +232,34 @@ fn mesh_edges(mesh: &Mesh) -> Vec<(Vec3, Vec3)> {
     edges
 }
 
+type Edges = std::rc::Rc<Vec<(Vec3, Vec3)>>;
 type EdgeKey = (MeshKind, usize, usize, bool);
 
 thread_local! {
     /// Unscaled mesh or convex hull edges per mesh. Keyed by the mesh's address and size too,
     /// so a replaced imported mesh with a reused id is recomputed.
-    static EDGES: RefCell<HashMap<EdgeKey, std::rc::Rc<Vec<(Vec3, Vec3)>>>> =
+    static EDGES: RefCell<HashMap<EdgeKey, Edges>> =
         RefCell::new(HashMap::new());
 }
 
-fn cached_edges(kind: MeshKind, mesh: &Mesh, hull: bool) -> std::rc::Rc<Vec<(Vec3, Vec3)>> {
-    let key = (kind, mesh.vertices.as_ptr() as usize, mesh.vertices.len(), hull);
+fn cached_edges(kind: MeshKind, mesh: &Mesh, hull: bool) -> Edges {
+    let key = (
+        kind,
+        mesh.vertices.as_ptr() as usize,
+        mesh.vertices.len(),
+        hull,
+    );
     EDGES.with(|cache| {
         cache
             .borrow_mut()
             .entry(key)
             .or_insert_with(|| {
                 if !hull {
-                    return std::rc::Rc::new(mesh_edges(mesh));
+                    return std::rc::Rc::new(mesh_edges(mesh.indices.as_chunks::<3>().0, |i| {
+                        mesh.vertices
+                            .get(i as usize)
+                            .map_or(Vec3::ZERO, |v| Vec3::from(v.position))
+                    }));
                 }
                 let points: Vec<_> = mesh
                     .vertices
@@ -222,21 +267,9 @@ fn cached_edges(kind: MeshKind, mesh: &Mesh, hull: bool) -> std::rc::Rc<Vec<(Vec
                     .map(|v| super::convert::to_rapier(Vec3::from(v.position)))
                     .collect();
                 let hull = match rapier3d::parry::transformation::try_convex_hull(&points) {
-                    Ok((vertices, triangles)) => {
-                        let vertices: Vec<Vec3> =
-                            vertices.into_iter().map(super::convert::from_rapier).collect();
-                        let mut hull = Mesh::default();
-                        hull.vertices = vertices
-                            .iter()
-                            .map(|p| crate::geometry::Vertex {
-                                position: p.to_array(),
-                                normal: [0.0, 1.0, 0.0],
-                                uv: [0.0; 2],
-                            })
-                            .collect();
-                        hull.indices = triangles.into_iter().flatten().collect();
-                        mesh_edges(&hull)
-                    }
+                    Ok((vertices, triangles)) => mesh_edges(&triangles, |i| {
+                        super::convert::from_rapier(vertices[i as usize])
+                    }),
                     Err(_) => Vec::new(),
                 };
                 std::rc::Rc::new(hull)
@@ -244,4 +277,3 @@ fn cached_edges(kind: MeshKind, mesh: &Mesh, hull: bool) -> std::rc::Rc<Vec<(Vec
             .clone()
     })
 }
-

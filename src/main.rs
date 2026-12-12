@@ -100,7 +100,7 @@ impl FrameworkEngine {
         } else {
             Scene::demo()
         };
-        if launch.demo {
+        if launch.physics_demo {
             physics::demo::add_falling_objects(&mut scene);
         }
         let camera = Camera::default();
@@ -812,6 +812,14 @@ impl eframe::App for FrameworkEngine {
             self.tick(ctx, now);
             if ctx.will_discard() {
                 return;
+            }
+            if std::env::var_os("FRAMEWORK_PHYSICS_DEBUG").is_some() {
+                physics::paint_wireframes(
+                    &ctx.layer_painter(viewport.response.layer_id)
+                        .with_clip_rect(rect),
+                    self.camera.view_projection(aspect),
+                    physics::debug_lines(&self.scene, &self.geometry),
+                );
             }
             let interval = self.frames.update(now);
             if self.benchmark.is_some() && self.benchmark_orbit {

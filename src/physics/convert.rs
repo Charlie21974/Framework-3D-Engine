@@ -27,7 +27,10 @@ pub fn pose(position: Vec3, rotation: Quat) -> rp::Pose {
 }
 
 pub fn from_pose(pose: &rp::Pose) -> (Vec3, Quat) {
-    (from_rapier(pose.translation), rot_from_rapier(pose.rotation))
+    (
+        from_rapier(pose.translation),
+        rot_from_rapier(pose.rotation),
+    )
 }
 
 /// An entity's world placement split into scale, rotation and translation.
@@ -44,7 +47,11 @@ pub fn split(matrix: Mat4) -> (Vec3, Quat, Vec3) {
 /// Index of an entity in `scene.entities`, using the id-ordered fast path when it holds.
 pub fn index_of(scene: &Scene, id: u32) -> Option<usize> {
     let guess = id.checked_sub(1)? as usize;
-    if scene.entities.get(guess).is_some_and(|entity| entity.id == id) {
+    if scene
+        .entities
+        .get(guess)
+        .is_some_and(|entity| entity.id == id)
+    {
         return Some(guess);
     }
     scene.entities.iter().position(|entity| entity.id == id)

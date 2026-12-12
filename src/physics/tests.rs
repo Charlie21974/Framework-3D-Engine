@@ -1,4 +1,4 @@
-use glam::{Quat, Vec3};
+use glam::Vec3;
 use serde_json::{Value, json};
 
 use super::{
@@ -160,7 +160,11 @@ fn ccd_stops_a_fast_body_tunnelling_through_a_thin_wall() {
             Vec3::ZERO,
             Vec3::new(0.05, 4.0, 4.0),
             Some(MeshKind::Cube),
-            &[(COLLIDER, json!({"shape": "box"}))],
+            // Rapier automatically protects fixed geometry even with per-body CCD off.
+            &[
+                (RIGIDBODY, json!({"body":"kinematic"})),
+                (COLLIDER, json!({"shape": "box"})),
+            ],
         );
         let bullet = add(
             &mut scene,
@@ -169,7 +173,10 @@ fn ccd_stops_a_fast_body_tunnelling_through_a_thin_wall() {
             Vec3::splat(0.1),
             Some(MeshKind::Sphere),
             &[
-                (RIGIDBODY, json!({"gravity_scale": 0.0, "ccd": ccd, "mass": 0.05})),
+                (
+                    RIGIDBODY,
+                    json!({"gravity_scale": 0.0, "ccd": ccd, "mass": 0.05}),
+                ),
                 (COLLIDER, json!({"shape": "sphere"})),
             ],
         );
@@ -271,11 +278,17 @@ fn prismatic_motor_and_fixed_joint_hold() {
     let mut harness = Harness::new(scene);
     harness.run(1.0);
     let moving = harness.position(slider);
-    assert!((moving.x - 1.0).abs() < 0.15, "motor drives at 1 m/s: {moving}");
-    assert!(moving.y.abs() - 3.0 < 0.01 && moving.z.abs() < 0.01);
+    assert!(
+        (moving.x - 1.0).abs() < 0.15,
+        "motor drives at 1 m/s: {moving}"
+    );
+    assert!((moving.y - 3.0).abs() < 0.01 && moving.z.abs() < 0.01);
     harness.run(3.0);
     let stopped = harness.position(slider);
-    assert!((stopped.x - 2.0).abs() < 0.05, "stops at the 2 m limit: {stopped}");
+    assert!(
+        (stopped.x - 2.0).abs() < 0.05,
+        "stops at the 2 m limit: {stopped}"
+    );
     assert!(harness.position(welded).distance(Vec3::new(0.0, 6.0, 0.0)) < 0.02);
 }
 
@@ -309,7 +322,10 @@ fn the_character_walks_and_is_blocked_by_walls() {
     let start = harness.camera.eye();
     harness.run(0.5);
     let standing = harness.position(player);
-    assert!((standing.y - 0.9).abs() < 0.05, "settles on its feet: {standing}");
+    assert!(
+        (standing.y - 0.9).abs() < 0.05,
+        "settles on its feet: {standing}"
+    );
     assert!(harness.sim().characters[0].grounded);
 
     harness.input.held.insert("w".into());
@@ -346,7 +362,10 @@ fn the_character_walks_and_is_blocked_by_walls() {
         peak = peak.max(harness.position(player).y);
     }
     assert!((peak - 0.9 - 1.1).abs() < 0.15, "jumps about 1.1 m: {peak}");
-    assert!((harness.position(player).y - 0.9).abs() < 0.05, "lands again");
+    assert!(
+        (harness.position(player).y - 0.9).abs() < 0.05,
+        "lands again"
+    );
 }
 
 #[test]
@@ -364,13 +383,22 @@ fn the_character_climbs_steps_but_not_walls_and_pushes_crates() {
     let mut harness = Harness::new(scene);
     harness.run(0.3);
     // Turn to face +X (yaw -90°) and walk over the 0.2 m step.
-    harness.physics.sim.as_mut().unwrap().characters[0].yaw = -std::f32::consts::FRAC_PI_2;
+    harness.input.mouse_buttons[1] = true;
+    harness.input.mouse_delta.x = 360.0;
+    harness.call(Some(0.0));
+    harness.input.mouse_delta.x = 0.0;
+    assert!(harness.camera.eye().x < harness.position(player).x);
     harness.input.held.insert("w".into());
-    harness.run(1.0);
+    harness.run(0.8);
     let on_step = harness.position(player);
-    assert!(on_step.x > 2.7 && on_step.y > 1.05, "climbed the step: {on_step}");
+    assert!(
+        on_step.x > 2.7 && on_step.y > 1.05,
+        "climbed the step: {on_step}"
+    );
     // Turn around and walk into the crate.
-    harness.physics.sim.as_mut().unwrap().characters[0].yaw = std::f32::consts::FRAC_PI_2;
+    harness.input.mouse_delta.x = -720.0;
+    harness.call(Some(0.0));
+    harness.input.mouse_delta.x = 0.0;
     harness.run(2.5);
     assert!(harness.position(crate_id).x < -3.3, "pushed the crate");
 }
@@ -389,15 +417,8 @@ fn play_without_a_character_leaves_the_camera_alone() {
 
 #[test]
 fn stop_restores_the_scene() {
-    let mut scene = Scene::empty();
-    ground(&mut scene);
-    let cube = crate_at(&mut scene, Vec3::new(0.0, 5.0, 0.0), json!({}));
-    let (_, player) = {
-        let (walk, _) = walk_scene();
-        let player = walk.entities.last().unwrap().clone();
-        scene.entities.push(Entity { id: 10, ..player });
-        ((), 10)
-    };
+    let (mut scene, player) = walk_scene();
+    let cube = crate_at(&mut scene, Vec3::new(2.0, 5.0, 0.0), json!({}));
     let before = scene.clone();
     let mut runtime = Runtime::default();
     runtime.register(Box::new(Behaviours));
@@ -406,27 +427,42 @@ fn stop_restores_the_scene() {
     let mut camera = Camera::default();
     let mut input = Input::default();
     input.held.insert("w".into());
-    let world = |scene, camera, input| World {
-        scene,
-        assets: &[],
-        geometry: &geometry,
-        camera,
-        input,
-    };
-    runtime.play(world(&mut scene, &mut camera, &input)).unwrap();
+    fn world<'a>(
+        scene: &'a mut Scene,
+        camera: &'a mut Camera,
+        input: &'a Input,
+        geometry: &'a Geometry,
+    ) -> World<'a> {
+        World {
+            scene,
+            assets: &[],
+            geometry,
+            camera,
+            input,
+        }
+    }
+    runtime
+        .play(world(&mut scene, &mut camera, &input, &geometry))
+        .unwrap();
     for _ in 0..60 {
-        runtime.update(world(&mut scene, &mut camera, &input), 1.0 / 60.0);
+        runtime.update(
+            world(&mut scene, &mut camera, &input, &geometry),
+            1.0 / 60.0,
+        );
     }
     let moved = |scene: &Scene, id| scene.entity(id).unwrap().transform.position;
     assert!(moved(&scene, cube).y < 4.0);
     assert!(moved(&scene, player).z < -1.0);
     runtime.stop(&mut scene);
-    for (after, before) in scene.entities.iter().zip(&before.entities) {
-        assert_eq!(after, before);
-    }
+    assert_eq!(scene.entities, before.entities);
     // Play again from the restored scene.
-    runtime.play(world(&mut scene, &mut camera, &input)).unwrap();
-    runtime.update(world(&mut scene, &mut camera, &input), 1.0 / 60.0);
+    runtime
+        .play(world(&mut scene, &mut camera, &input, &geometry))
+        .unwrap();
+    // At an exact step boundary interpolation displays the previous pose.
+    runtime.update(world(&mut scene, &mut camera, &input, &geometry), STEP);
+    assert_eq!(moved(&scene, cube).y, 5.0);
+    runtime.update(world(&mut scene, &mut camera, &input, &geometry), STEP);
     assert!(moved(&scene, cube).y < 5.0);
 }
 
@@ -446,12 +482,18 @@ fn collision_and_trigger_events_fire() {
     let mut harness = Harness::new(scene);
     harness.run(2.0);
     let events = &harness.events;
-    let entered = events
-        .iter()
-        .position(|e| *e == Event::TriggerEntered { trigger, other: cube });
-    let exited = events
-        .iter()
-        .position(|e| *e == Event::TriggerExited { trigger, other: cube });
+    let entered = events.iter().position(|e| {
+        *e == Event::TriggerEntered {
+            trigger,
+            other: cube,
+        }
+    });
+    let exited = events.iter().position(|e| {
+        *e == Event::TriggerExited {
+            trigger,
+            other: cube,
+        }
+    });
     let landed = events.iter().position(|e| {
         matches!(*e, Event::CollisionStarted { a, b }
             if (a, b) == (floor, cube) || (a, b) == (cube, floor))
@@ -518,6 +560,42 @@ fn impulse_velocity_and_teleport_requests_are_handled() {
 }
 
 #[test]
+fn first_frame_impulse_uses_configured_mass() {
+    let mut scene = Scene::empty();
+    let id = crate_at(&mut scene, Vec3::ZERO, json!({"mass": 4.0}));
+    let mut harness = Harness::new(scene);
+    harness.requests.push(Request::ApplyImpulse {
+        entity: id,
+        impulse: Vec3::X * 8.0,
+    });
+    harness.call(Some(0.0));
+    assert!((harness.sim().body_of(id).unwrap().linvel().x - 2.0).abs() < 1e-5);
+}
+
+#[test]
+fn teleporting_standalone_floor_ends_contact() {
+    let mut scene = Scene::empty();
+    let floor = ground(&mut scene);
+    let id = crate_at(&mut scene, Vec3::Y * 0.5, json!({}));
+    let mut harness = Harness::new(scene);
+    harness.run(0.3);
+    harness.events.clear();
+    harness.requests.push(Request::Teleport {
+        entity: floor,
+        position: Vec3::Y * -5.0,
+    });
+    harness.run(0.5);
+    assert!(harness.position(id).y < 0.0);
+    assert!(
+        harness
+            .events
+            .iter()
+            .any(|e| matches!(*e, Event::CollisionEnded {a, b}
+        if (a,b) == (floor,id) || (a,b) == (id,floor)))
+    );
+}
+
+#[test]
 fn unrelated_requests_are_left_for_other_systems() {
     let mut scene = Scene::empty();
     ground(&mut scene);
@@ -557,10 +635,7 @@ fn parented_bodies_use_world_transforms() {
         Vec3::new(0.0, 3.0, 0.0),
         Vec3::splat(0.5),
         Some(MeshKind::Cube),
-        &[
-            (RIGIDBODY, json!({})),
-            (COLLIDER, json!({"shape": "box"})),
-        ],
+        &[(RIGIDBODY, json!({})), (COLLIDER, json!({"shape": "box"}))],
     );
     // A collider-only child of the body joins it as a compound part.
     let fin = add(
@@ -572,7 +647,11 @@ fn parented_bodies_use_world_transforms() {
         &[(COLLIDER, json!({"shape": "box"}))],
     );
     let mut harness = Harness::new(scene);
-    assert_eq!(harness.sim().world.bodies.len(), 2 + 1, "ground anchor, world anchor, cube");
+    assert_eq!(
+        harness.sim().world.bodies.len(),
+        2,
+        "world anchor and cube (the ground is a standalone collider)"
+    );
     let body = harness.sim().body_of(child).unwrap();
     assert_eq!(body.colliders().len(), 2);
     assert!((harness.position(child).y - 8.0).abs() < 1e-4);
@@ -581,7 +660,10 @@ fn parented_bodies_use_world_transforms() {
     assert!((rest.x - 10.0).abs() < 0.05, "{rest}");
     assert!(rest.y > 0.3 && rest.y < 0.7, "rests on the ground: {rest}");
     // The parent is untouched; the child's local transform carries the motion.
-    assert_eq!(harness.scene.entities[1].transform.position, Vec3::new(10.0, 2.0, 0.0));
+    assert_eq!(
+        harness.scene.entities[1].transform.position,
+        Vec3::new(10.0, 2.0, 0.0)
+    );
     let local = harness.scene.entity(child).unwrap().transform;
     assert_eq!(local.scale, Vec3::splat(0.5));
     assert!(local.position.y < 0.0);
@@ -614,7 +696,11 @@ fn rendering_is_interpolated_between_fixed_steps() {
 fn components_edited_during_play_rebuild_the_world() {
     let mut scene = Scene::empty();
     ground(&mut scene);
-    let cube = crate_at(&mut scene, Vec3::new(0.0, 2.0, 0.0), json!({"gravity_scale": 0.0}));
+    let cube = crate_at(
+        &mut scene,
+        Vec3::new(0.0, 2.0, 0.0),
+        json!({"gravity_scale": 0.0}),
+    );
     let mut harness = Harness::new(scene);
     harness.run(0.5);
     assert!((harness.position(cube).y - 2.0).abs() < 1e-3);
@@ -645,8 +731,10 @@ fn mesh_colliders_and_invalid_components() {
     );
     let mut harness = Harness::new(scene);
     assert!(
-        harness.log.iter().any(|line| line.contains(&format!("Entity {bad}"))
-            && line.contains("no mesh")),
+        harness
+            .log
+            .iter()
+            .any(|line| line.contains(&format!("Entity {bad}")) && line.contains("no mesh")),
         "{:?}",
         harness.log
     );
@@ -660,7 +748,10 @@ fn mesh_colliders_and_invalid_components() {
         .filter(|e| e.name.starts_with("Falling"))
         .map(|e| harness.position(e.id).y)
         .collect::<Vec<_>>();
-    assert!(fallen.len() == 18 && fallen.iter().all(|y| *y > -0.5 && *y < 3.0), "{fallen:?}");
+    assert!(
+        fallen.len() == 18 && fallen.iter().all(|y| *y > -0.5 && *y < 3.0),
+        "{fallen:?}"
+    );
 }
 
 #[test]
@@ -701,14 +792,16 @@ fn spherical_joint_keeps_its_anchor() {
         &[
             (RIGIDBODY, json!({"can_sleep": false})),
             (COLLIDER, json!({"shape": "sphere"})),
-            (JOINT, json!({"kind": "spherical", "anchor": [-3.333, 0.0, 0.0]})),
+            (
+                JOINT,
+                json!({"kind": "spherical", "anchor": [-3.333, 0.0, 0.0]}),
+            ),
         ],
     );
     let mut harness = Harness::new(scene);
     harness.run(2.0);
     let distance = harness.position(ball).distance(Vec3::new(0.0, 3.0, 0.0));
     assert!((distance - 1.0).abs() < 0.02, "a 1 m pendulum: {distance}");
-    let _ = Quat::IDENTITY;
 }
 
 /// Run with `cargo test --release step_time -- --ignored --nocapture`.
@@ -721,7 +814,11 @@ fn step_time_for_1000_dynamic_bodies() {
         let (x, y, z) = (i % 10, i / 100, (i / 10) % 10);
         crate_at(
             &mut scene,
-            Vec3::new(x as f32 * 1.2 - 6.0, 1.0 + y as f32 * 1.2, z as f32 * 1.2 - 6.0),
+            Vec3::new(
+                x as f32 * 1.2 - 6.0,
+                1.0 + y as f32 * 1.2,
+                z as f32 * 1.2 - 6.0,
+            ),
             json!({}),
         );
     }

@@ -115,7 +115,9 @@ impl Sim {
             let (_, rotation, position) = world_parts(scene, entity.id);
             let (builder, kind) = match (character, body) {
                 (Some(character), body) => {
-                    let character = match character.and_then(|c| data::Checked::check(&c).map(|()| c)) {
+                    let character = match character
+                        .and_then(|c| data::Checked::check(&c).map(|()| c))
+                    {
                         Ok(character) => character,
                         Err(error) => {
                             log.push(format!("Character on {} is ignored: {error}", entity.name));
@@ -162,15 +164,23 @@ impl Sim {
                 }
                 (None, None) => continue,
             };
-            let handle = self
-                .world
-                .insert_body(builder.pose(pose(position, rotation)).user_data(entity.id.into()));
+            let handle = self.world.insert_body(
+                builder
+                    .pose(pose(position, rotation))
+                    .user_data(entity.id.into()),
+            );
             self.bodies.insert(entity.id, handle);
             self.push_link(scene, entity.id, handle, kind);
         }
     }
 
-    fn push_link(&mut self, scene: &Scene, entity: u32, handle: rp::RigidBodyHandle, kind: LinkKind) {
+    fn push_link(
+        &mut self,
+        scene: &Scene,
+        entity: u32,
+        handle: rp::RigidBodyHandle,
+        kind: LinkKind,
+    ) {
         let (_, rotation, position) = world_parts(scene, entity);
         let pose = (position, rotation);
         self.links.push(Link {
@@ -251,12 +261,10 @@ impl Sim {
             }
             let handle = match owner {
                 Some((_, body)) => {
-                    let (body_position, body_rotation) = from_pose(self.world.bodies[body].position());
+                    let (body_position, body_rotation) =
+                        from_pose(self.world.bodies[body].position());
                     let inverse = body_rotation.inverse();
-                    let relative = pose(
-                        inverse * (position - body_position),
-                        inverse * rotation,
-                    );
+                    let relative = pose(inverse * (position - body_position), inverse * rotation);
                     self.world
                         .insert_collider(builder.position(relative), Some(body))
                 }
@@ -296,6 +304,9 @@ impl Sim {
                 let props = rp::MassProperties::from_ball(factor, 0.5);
                 self.world.bodies[link.handle].set_additional_mass_properties(props, true);
             }
+            // Requests can arrive before Rapier's first step processes density changes.
+            self.world.bodies[link.handle]
+                .recompute_mass_properties_from_colliders(&self.world.colliders);
         }
     }
 
@@ -312,7 +323,10 @@ impl Sim {
                 }
             };
             let Some((_, body1)) = self.owner(scene, entity.id) else {
-                log.push(format!("Joint on {} is ignored: it has no rigid body", entity.name));
+                log.push(format!(
+                    "Joint on {} is ignored: it has no rigid body",
+                    entity.name
+                ));
                 continue;
             };
             let body2 = if joint.target == 0 {
@@ -345,18 +359,39 @@ impl Sim {
                 let inverse = rotation.inverse();
                 pose(inverse * (anchor - position), inverse * basis)
             };
+            // Rapier measures body 2 relative to body 1. Drive the component owner
+            // along the authored axis relative to its target.
             let builder = joint_builder(&joint)
-                .local_frame1(frame(body1))
-                .local_frame2(frame(body2));
+                .local_frame1(frame(body2))
+                .local_frame2(frame(body1));
             self.world
                 .impulse_joints
-                .insert(body1, body2, builder, true);
+                .insert(body2, body1, builder, true);
         }
     }
 
     /// Whether the physics components changed since the world was built.
     pub fn is_stale(&self, scene: &Scene) -> bool {
-        signature(scene) != self.signature
+        let mut stored = self.signature.iter();
+        for entity in scene
+            .entities
+            .iter()
+            .filter(|e| KEYS.iter().any(|key| e.has_component(key)))
+        {
+            let Some((id, parent, values)) = stored.next() else {
+                return true;
+            };
+            if entity.id != *id
+                || entity.parent != *parent
+                || KEYS
+                    .iter()
+                    .zip(values)
+                    .any(|(key, value)| entity.components.get(*key) != value.as_ref())
+            {
+                return true;
+            }
+        }
+        stored.next().is_some()
     }
 
     /// Velocities and character state to carry over a rebuild.
@@ -364,7 +399,9 @@ impl Sim {
         for (entity, handle) in &self.bodies {
             let (Some(old), Some(new)) = (
                 self.world.bodies.get(*handle),
-                next.bodies.get(entity).and_then(|h| next.world.bodies.get_mut(*h)),
+                next.bodies
+                    .get(entity)
+                    .and_then(|h| next.world.bodies.get_mut(*h)),
             ) else {
                 continue;
             };
@@ -374,7 +411,11 @@ impl Sim {
             }
         }
         for character in &mut next.characters {
-            if let Some(old) = self.characters.iter().find(|c| c.entity == character.entity) {
+            if let Some(old) = self
+                .characters
+                .iter()
+                .find(|c| c.entity == character.entity)
+            {
                 character.carry_over(old);
             }
         }
@@ -384,8 +425,12 @@ impl Sim {
     /// Handle physics requests and return the ones meant for other systems.
     pub fn handle_requests(&mut self, scene: &mut Scene, requests: &mut Vec<Request>) {
         requests.retain(|request| match *request {
-            Request::ApplyImpulse { entity, impulse } => !self.impulse(scene, entity, impulse, false),
-            Request::SetVelocity { entity, velocity } => !self.impulse(scene, entity, velocity, true),
+            Request::ApplyImpulse { entity, impulse } => {
+                !self.impulse(scene, entity, impulse, false)
+            }
+            Request::SetVelocity { entity, velocity } => {
+                !self.impulse(scene, entity, velocity, true)
+            }
             Request::Teleport { entity, position } => {
                 self.teleport(scene, entity, position);
                 false
@@ -439,18 +484,28 @@ impl Sim {
                 let pose = (position, rotation);
                 (link.prev, link.curr, link.from) = (pose, pose, pose);
             }
+        } else if let Some((&handle, _)) = self.colliders.iter().find(|(_, id)| **id == entity) {
+            // A standalone collider or compound child has no body of its own.
+            let (_, _, old) = world_parts(scene, entity);
+            let delta = position - old;
+            let collider = &mut self.world.colliders[handle];
+            if let Some(parent) = collider.parent() {
+                let (_, rotation, _) =
+                    world_parts(scene, self.world.bodies[parent].user_data as u32);
+                if let Some(relative) = collider.position_wrt_parent().copied() {
+                    collider.set_translation_wrt_parent(
+                        relative.translation + to_rapier(rotation.inverse() * delta),
+                    );
+                }
+            } else {
+                collider.set_translation(collider.translation() + to_rapier(delta));
+            }
         }
         convert::set_world_position(scene, entity, position);
     }
 
     /// Advance by a frame's worth of fixed steps and write interpolated poses to the scene.
-    pub fn update(
-        &mut self,
-        scene: &mut Scene,
-        input: &Input,
-        dt: f32,
-        events: &mut Vec<Event>,
-    ) {
+    pub fn update(&mut self, scene: &mut Scene, input: &Input, dt: f32, events: &mut Vec<Event>) {
         if let Some(player) = self.characters.first_mut() {
             player.read_input(input);
         }
@@ -476,7 +531,8 @@ impl Sim {
                 let link = &self.links[index];
                 let position = link.from.0.lerp(position, t);
                 let rotation = link.from.1.slerp(rotation, t);
-                self.world.bodies[link.handle].set_next_kinematic_position(pose(position, rotation));
+                self.world.bodies[link.handle]
+                    .set_next_kinematic_position(pose(position, rotation));
             }
             for character in &mut self.characters {
                 character::step(&mut self.world, character, STEP, GRAVITY);
@@ -495,8 +551,10 @@ impl Sim {
         }
         self.last_steps = steps;
         self.last_step_seconds = started.elapsed().as_secs_f64();
-        for &(index, target) in &targets {
-            self.links[index].from = target;
+        if steps > 0 {
+            for &(index, target) in &targets {
+                self.links[index].from = target;
+            }
         }
         let alpha = (self.accumulator / STEP).clamp(0.0, 1.0);
         self.write_back(scene, alpha);
@@ -513,7 +571,12 @@ impl Sim {
             else {
                 continue;
             };
-            let sensor = |handle| self.world.colliders.get(handle).is_some_and(|c| c.is_sensor());
+            let sensor = |handle| {
+                self.world
+                    .colliders
+                    .get(handle)
+                    .is_some_and(|c| c.is_sensor())
+            };
             let trigger = if sensor(first) {
                 Some((a, b))
             } else if sensor(second) {
@@ -533,7 +596,10 @@ impl Sim {
     /// Write interpolated poses of dynamic bodies and characters, parents first.
     pub fn write_back(&mut self, scene: &mut Scene, alpha: f32) {
         for link in &mut self.links {
-            if !matches!(link.kind, LinkKind::Body(BodyType::Dynamic) | LinkKind::Character) {
+            if !matches!(
+                link.kind,
+                LinkKind::Body(BodyType::Dynamic) | LinkKind::Character
+            ) {
                 continue;
             }
             let position = link.prev.0.lerp(link.curr.0, alpha);
@@ -574,16 +640,21 @@ impl Sim {
                 let (min, max) = (from_rapier(bounds.mins), from_rapier(bounds.maxs));
                 let center = (min + max) * 0.5;
                 let radius = ((max.x - min.x).max(max.z - min.z) * 0.5).max(0.05);
-                self.interactors.push((Vec3::new(center.x, min.y, center.z), radius));
+                self.interactors
+                    .push((Vec3::new(center.x, min.y, center.z), radius));
             }
         }
         for character in &self.characters {
-            self.interactors.push((character.feet(), character.data.radius));
+            self.interactors
+                .push((character.feet(), character.data.radius));
         }
     }
 
+    #[cfg(test)]
     pub fn body_of(&self, entity: u32) -> Option<&rp::RigidBody> {
-        self.bodies.get(&entity).and_then(|h| self.world.bodies.get(*h))
+        self.bodies
+            .get(&entity)
+            .and_then(|h| self.world.bodies.get(*h))
     }
 }
 
@@ -660,8 +731,7 @@ fn joint_builder(joint: &data::Joint) -> rp::GenericJointBuilder {
         JointKind::Prismatic => rp::JointAxesMask::LOCKED_PRISMATIC_AXES,
         JointKind::Spherical => rp::JointAxesMask::LOCKED_SPHERICAL_AXES,
     };
-    let mut builder =
-        rp::GenericJointBuilder::new(mask).contacts_enabled(joint.collide_connected);
+    let mut builder = rp::GenericJointBuilder::new(mask).contacts_enabled(joint.collide_connected);
     let (axis, unit) = match joint.kind {
         JointKind::Prismatic => (rp::JointAxis::LinX, 1.0),
         _ => (rp::JointAxis::AngX, std::f32::consts::PI / 180.0),

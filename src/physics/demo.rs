@@ -43,14 +43,19 @@ pub fn add_falling_objects(scene: &mut Scene) -> u32 {
             ..Default::default()
         },
     );
-    let colors = [[214, 120, 72], [92, 150, 204], [226, 196, 92], [150, 110, 190]];
+    let colors = [
+        [214, 120, 72],
+        [92, 150, 204],
+        [226, 196, 92],
+        [150, 110, 190],
+    ];
     for i in 0..18 {
         let (mesh, shape, collider) = match i % 3 {
             0 => (MeshKind::Cube, "box", json!({"shape": "box"})),
             1 => (
                 MeshKind::Sphere,
                 "sphere",
-                json!({"shape": "sphere", "restitution": 0.45}),
+                json!({"shape": "sphere", "restitution": 0.25}),
             ),
             _ => (
                 MeshKind::Cylinder,
@@ -61,7 +66,7 @@ pub fn add_falling_objects(scene: &mut Scene) -> u32 {
         let ring = i as f32 * 0.9;
         let position = Vec3::new(
             1.6 + ring.cos() * (0.5 + i as f32 * 0.06),
-            3.0 + i as f32 * 0.55,
+            3.0 + (i / 6) as f32 * 1.1 + (i % 6) as f32 * 0.15,
             1.2 + ring.sin() * (0.5 + i as f32 * 0.06),
         );
         let color = colors[i % colors.len()].map(|c| c as f32 / 255.0);
@@ -81,9 +86,10 @@ pub fn add_falling_objects(scene: &mut Scene) -> u32 {
             },
             ..Default::default()
         };
-        entity
-            .components
-            .insert(RIGIDBODY.into(), json!({"mass": 2.0 + i as f32 * 0.2}));
+        entity.components.insert(
+            RIGIDBODY.into(),
+            json!({"mass": 2.0 + i as f32 * 0.2, "linear_damping": 1.5, "angular_damping": 2.0}),
+        );
         entity.components.insert(COLLIDER.into(), collider);
         add(scene, entity);
     }
@@ -123,7 +129,8 @@ pub fn add_falling_objects(scene: &mut Scene) -> u32 {
     };
     sign.components
         .insert(RIGIDBODY.into(), json!({"mass": 1.5, "can_sleep": false}));
-    sign.components.insert(COLLIDER.into(), json!({"shape": "box"}));
+    sign.components
+        .insert(COLLIDER.into(), json!({"shape": "box"}));
     sign.components.insert(
         JOINT.into(),
         json!({

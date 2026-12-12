@@ -20,8 +20,9 @@ use glam::Vec3;
 use serde_json::json;
 
 pub use components::COMPONENTS;
-pub use debug::debug_lines;
-pub use world::STEP;
+pub use debug::{debug_lines, paint_wireframes};
+#[cfg(test)]
+use world::STEP;
 
 use crate::runtime::{Event, Frame, System};
 
@@ -40,7 +41,10 @@ pub struct Physics {
 
 impl Physics {
     /// Moving bodies and characters as (bottom center, footprint radius), for grass bending.
-    #[allow(dead_code, reason = "direct access for embedders; the runtime path is the event")]
+    #[allow(
+        dead_code,
+        reason = "direct access for embedders; the runtime path is the event"
+    )]
     pub fn interactors(&self) -> Vec<(Vec3, f32)> {
         self.sim
             .as_ref()

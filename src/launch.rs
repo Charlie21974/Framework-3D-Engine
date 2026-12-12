@@ -4,7 +4,7 @@ use glam::Vec3;
 
 use crate::graphics::Settings;
 
-pub const USAGE: &str = "Usage: framework3d [--scene FILE.fw3d | --demo | --showcase | --stress] [--play] [--view EX,EY,EZ,TX,TY,TZ] [--capture OUT.png [--capture-size WxH] [--frames N]] [--benchmark] [--compact] [--scale 50..100] [--no-visibility]";
+pub const USAGE: &str = "Usage: framework3d [--scene FILE.fw3d | --demo | --showcase | --stress] [--play] [--physics-demo] [--view EX,EY,EZ,TX,TY,TZ] [--capture OUT.png [--capture-size WxH] [--frames N]] [--benchmark] [--compact] [--scale 50..100] [--no-visibility]";
 
 /// Renders the viewport offscreen at a fixed size, writes a PNG and exits.
 pub struct Capture {
@@ -19,6 +19,8 @@ pub struct Launch {
     pub stress: bool,
     pub showcase: bool,
     pub demo: bool,
+    /// Add falling physics objects to the starting scene.
+    pub physics_demo: bool,
     /// Start in play mode, e.g. to capture a simulated frame.
     pub play: bool,
     pub scene: Option<PathBuf>,
@@ -35,6 +37,7 @@ impl Launch {
             stress: false,
             showcase: false,
             demo: false,
+            physics_demo: false,
             play: false,
             scene: None,
             view: None,
@@ -53,6 +56,7 @@ impl Launch {
                 "--stress" => launch.stress = true,
                 "--showcase" => launch.showcase = true,
                 "--demo" => launch.demo = true,
+                "--physics-demo" => launch.physics_demo = true,
                 "--play" => launch.play = true,
                 "--scene" => launch.scene = Some(PathBuf::from(args.next()?)),
                 "--no-visibility" => {

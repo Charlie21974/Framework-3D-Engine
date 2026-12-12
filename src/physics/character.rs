@@ -111,8 +111,8 @@ impl CharacterState {
         if input.mouse_buttons[1] {
             let sensitivity = self.data.look_sensitivity.to_radians();
             self.yaw -= input.mouse_delta.x * sensitivity;
-            self.pitch = (self.pitch - input.mouse_delta.y * sensitivity)
-                .clamp(-PITCH_LIMIT, PITCH_LIMIT);
+            self.pitch =
+                (self.pitch - input.mouse_delta.y * sensitivity).clamp(-PITCH_LIMIT, PITCH_LIMIT);
         }
         self.turn = input.axis("arrowright", "arrowleft");
         let pitch_keys = input.axis("arrowdown", "arrowup");
@@ -164,8 +164,9 @@ impl CharacterState {
                     .exclude_rigid_body(self.handle)
                     .exclude_sensors();
                 let ray = rp::Ray::new(to_rapier(eye), to_rapier(back));
-                if let Some((_, hit)) =
-                    world.query_pipeline_with_filter(filter).cast_ray(&ray, distance, true)
+                if let Some((_, hit)) = world
+                    .query_pipeline_with_filter(filter)
+                    .cast_ray(&ray, distance, true)
                 {
                     distance = (hit - 0.2).max(0.3);
                 }

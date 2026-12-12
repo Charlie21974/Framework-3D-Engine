@@ -255,7 +255,12 @@ pub enum JointKind {
 }
 
 impl JointKind {
-    pub const ALL: [Self; 4] = [Self::Fixed, Self::Revolute, Self::Prismatic, Self::Spherical];
+    pub const ALL: [Self; 4] = [
+        Self::Fixed,
+        Self::Revolute,
+        Self::Prismatic,
+        Self::Spherical,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -532,9 +537,30 @@ fn rigidbody_inspector(ui: &mut Ui, value: &mut Value) -> bool {
         );
         if body.body == BodyType::Dynamic {
             number(ui, "Mass", &mut body.mass, 0.1, (0.001, 1.0e6), " kg");
-            number(ui, "Linear damping", &mut body.linear_damping, 0.01, (0.0, 100.0), "");
-            number(ui, "Angular damping", &mut body.angular_damping, 0.01, (0.0, 100.0), "");
-            number(ui, "Gravity scale", &mut body.gravity_scale, 0.05, (-10.0, 10.0), "");
+            number(
+                ui,
+                "Linear damping",
+                &mut body.linear_damping,
+                0.01,
+                (0.0, 100.0),
+                "",
+            );
+            number(
+                ui,
+                "Angular damping",
+                &mut body.angular_damping,
+                0.01,
+                (0.0, 100.0),
+                "",
+            );
+            number(
+                ui,
+                "Gravity scale",
+                &mut body.gravity_scale,
+                0.05,
+                (-10.0, 10.0),
+                "",
+            );
             ui.checkbox(&mut body.ccd, "Continuous collision (fast objects)");
             ui.checkbox(&mut body.can_sleep, "Can sleep");
         }
@@ -543,7 +569,10 @@ fn rigidbody_inspector(ui: &mut Ui, value: &mut Value) -> bool {
 
 fn collider_inspector(ui: &mut Ui, value: &mut Value) -> bool {
     inspect::<Collider>(ui, value, |ui, collider| {
-        let shapes: Vec<_> = Shape::ALL.iter().map(|shape| (*shape, shape.label())).collect();
+        let shapes: Vec<_> = Shape::ALL
+            .iter()
+            .map(|shape| (*shape, shape.label()))
+            .collect();
         choice(ui, "physics_shape", "Shape", &mut collider.shape, &shapes);
         match collider.shape {
             Shape::Box => vector(ui, "Size", &mut collider.size, 0.01),
@@ -560,8 +589,22 @@ fn collider_inspector(ui: &mut Ui, value: &mut Value) -> bool {
         if !matches!(collider.shape, Shape::Mesh | Shape::ConvexHull) {
             vector(ui, "Offset", &mut collider.offset, 0.01);
         }
-        number(ui, "Friction", &mut collider.friction, 0.01, (0.0, 10.0), "");
-        number(ui, "Bounciness", &mut collider.restitution, 0.01, (0.0, 1.0), "");
+        number(
+            ui,
+            "Friction",
+            &mut collider.friction,
+            0.01,
+            (0.0, 10.0),
+            "",
+        );
+        number(
+            ui,
+            "Bounciness",
+            &mut collider.restitution,
+            0.01,
+            (0.0, 1.0),
+            "",
+        );
         ui.checkbox(&mut collider.sensor, "Sensor (trigger only)");
         layer_bits(ui, "Layers", &mut collider.layers);
         layer_bits(ui, "Collides with", &mut collider.mask);
@@ -570,7 +613,10 @@ fn collider_inspector(ui: &mut Ui, value: &mut Value) -> bool {
 
 fn joint_inspector(ui: &mut Ui, value: &mut Value) -> bool {
     inspect::<Joint>(ui, value, |ui, joint| {
-        let kinds: Vec<_> = JointKind::ALL.iter().map(|kind| (*kind, kind.label())).collect();
+        let kinds: Vec<_> = JointKind::ALL
+            .iter()
+            .map(|kind| (*kind, kind.label()))
+            .collect();
         choice(ui, "physics_joint_kind", "Kind", &mut joint.kind, &kinds);
         ui.horizontal(|ui| {
             ui.label("Connected to entity");
@@ -607,17 +653,59 @@ fn joint_inspector(ui: &mut Ui, value: &mut Value) -> bool {
             match joint.motor {
                 Motor::Off => {}
                 Motor::Velocity => {
-                    number(ui, "Speed", &mut joint.motor_target, 1.0, (-1.0e5, 1.0e5), &format!("{unit}/s"));
-                    number(ui, "Strength", &mut joint.motor_damping, 0.1, (0.0, 1.0e6), "");
+                    number(
+                        ui,
+                        "Speed",
+                        &mut joint.motor_target,
+                        1.0,
+                        (-1.0e5, 1.0e5),
+                        &format!("{unit}/s"),
+                    );
+                    number(
+                        ui,
+                        "Strength",
+                        &mut joint.motor_damping,
+                        0.1,
+                        (0.0, 1.0e6),
+                        "",
+                    );
                 }
                 Motor::Position => {
-                    number(ui, "Target", &mut joint.motor_target, 0.5, (-1.0e5, 1.0e5), unit);
-                    number(ui, "Stiffness", &mut joint.motor_stiffness, 0.5, (0.0, 1.0e6), "");
-                    number(ui, "Damping", &mut joint.motor_damping, 0.1, (0.0, 1.0e6), "");
+                    number(
+                        ui,
+                        "Target",
+                        &mut joint.motor_target,
+                        0.5,
+                        (-1.0e5, 1.0e5),
+                        unit,
+                    );
+                    number(
+                        ui,
+                        "Stiffness",
+                        &mut joint.motor_stiffness,
+                        0.5,
+                        (0.0, 1.0e6),
+                        "",
+                    );
+                    number(
+                        ui,
+                        "Damping",
+                        &mut joint.motor_damping,
+                        0.1,
+                        (0.0, 1.0e6),
+                        "",
+                    );
                 }
             }
             if joint.motor != Motor::Off {
-                number(ui, "Max force", &mut joint.motor_max_force, 1.0, (0.0, 1.0e9), "");
+                number(
+                    ui,
+                    "Max force",
+                    &mut joint.motor_max_force,
+                    1.0,
+                    (0.0, 1.0e9),
+                    "",
+                );
             }
         }
         ui.checkbox(&mut joint.collide_connected, "Connected bodies collide");
@@ -626,11 +714,39 @@ fn joint_inspector(ui: &mut Ui, value: &mut Value) -> bool {
 
 fn character_inspector(ui: &mut Ui, value: &mut Value) -> bool {
     inspect::<Character>(ui, value, |ui, character| {
-        number(ui, "Speed", &mut character.speed, 0.05, (0.0, 100.0), " m/s");
+        number(
+            ui,
+            "Speed",
+            &mut character.speed,
+            0.05,
+            (0.0, 100.0),
+            " m/s",
+        );
         number(ui, "Sprint ×", &mut character.sprint, 0.05, (0.1, 10.0), "");
-        number(ui, "Jump height", &mut character.jump_height, 0.05, (0.0, 50.0), " m");
-        number(ui, "Slope limit", &mut character.slope_limit, 1.0, (0.0, 89.0), "°");
-        number(ui, "Step height", &mut character.step_height, 0.01, (0.0, 5.0), " m");
+        number(
+            ui,
+            "Jump height",
+            &mut character.jump_height,
+            0.05,
+            (0.0, 50.0),
+            " m",
+        );
+        number(
+            ui,
+            "Slope limit",
+            &mut character.slope_limit,
+            1.0,
+            (0.0, 89.0),
+            "°",
+        );
+        number(
+            ui,
+            "Step height",
+            &mut character.step_height,
+            0.01,
+            (0.0, 5.0),
+            " m",
+        );
         number(ui, "Height", &mut character.height, 0.01, (0.1, 20.0), " m");
         number(ui, "Radius", &mut character.radius, 0.01, (0.05, 5.0), " m");
         choice(
@@ -644,10 +760,31 @@ fn character_inspector(ui: &mut Ui, value: &mut Value) -> bool {
             ],
         );
         if character.camera == CameraMode::ThirdPerson {
-            number(ui, "Distance", &mut character.camera_distance, 0.05, (0.5, 100.0), " m");
+            number(
+                ui,
+                "Distance",
+                &mut character.camera_distance,
+                0.05,
+                (0.5, 100.0),
+                " m",
+            );
         }
-        number(ui, "Eye height", &mut character.eye_height, 0.01, (0.0, 20.0), " m");
-        number(ui, "Look sensitivity", &mut character.look_sensitivity, 0.01, (0.01, 5.0), "°/pt");
+        number(
+            ui,
+            "Eye height",
+            &mut character.eye_height,
+            0.01,
+            (0.0, 20.0),
+            " m",
+        );
+        number(
+            ui,
+            "Look sensitivity",
+            &mut character.look_sensitivity,
+            0.01,
+            (0.01, 5.0),
+            "°/pt",
+        );
     })
 }
 
