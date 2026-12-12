@@ -1,3 +1,5 @@
+#[allow(dead_code, reason = "wired up step by step")]
+mod animation;
 mod asset_browser;
 mod assets;
 mod behaviours;
