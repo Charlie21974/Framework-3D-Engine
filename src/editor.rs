@@ -90,6 +90,8 @@ pub struct Editor {
     pub console: Console,
     profiler: Profiler,
     overlay: Overlay,
+    /// A startup preset, applied on the first frame once subsystem panels are known.
+    startup_preset: Option<Preset>,
 }
 
 pub struct Viewport {
@@ -153,15 +155,13 @@ impl Editor {
             }
             None => Workspace::new(Preset::Default),
         };
-        if let Some(preset) = options.preset {
-            workspace.apply_preset(preset, &[]);
-        }
         Self {
             workspace,
             outliner: Outliner::default(),
             console,
             profiler: Profiler::default(),
             overlay: Overlay::default(),
+            startup_preset: options.preset,
         }
     }
 
@@ -190,6 +190,10 @@ impl Editor {
     ) -> Viewport {
         self.profiler.record(tools.gpu_sample);
         let keys: Vec<&'static str> = tools.extensions.iter().map(|e| e.key).collect();
+        if let Some(preset) = self.startup_preset.take() {
+            // Presets built around a subsystem panel (Sky, Script Editor) need its key.
+            self.workspace.apply_preset(preset, &keys);
+        }
         let unregistered =
             |tab: &Panel| matches!(tab, Panel::Extension(key) if !keys.contains(&key.as_str()));
         if self
