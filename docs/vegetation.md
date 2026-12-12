@@ -28,7 +28,7 @@ Install the [asset library](asset-library.md) for CC0 Poly Haven plants. Omitted
 
 Use a list of IDs to override these sets or `[]` for procedural plants. The renderer chooses among the individual plants in the selected files. Scale multiplies dimensions in metres. Linear RGB `tint` multiplies model albedo and defaults to white. The separate `color` controls procedural plants. The renderer uses procedural shapes for the entire layer until all its models load. A missing library, unknown ID or failed import leaves that layer procedural and logs a warning per failed ID.
 
-Plant meshes use mipmapped cutout color, normal and packed occlusion/roughness textures. Both sides receive light and sun shadows. Nearby models cast alpha-tested shadows when sun shadows are active. Grass and procedural scatter do not cast into the cascades.
+Plant meshes use mipmapped cutout color, normal and packed occlusion/roughness textures. Both sides receive light and sun shadows. Nearby models cast alpha-tested shadows when sun shadows are active. Plants drawn at full detail cast from the 50% level and other plants cast from the 10% level. Plants skip cascades whose slice starts beyond the plant shadow distance. Grass and procedural scatter do not cast into the cascades.
 
 ## Quality and limits
 

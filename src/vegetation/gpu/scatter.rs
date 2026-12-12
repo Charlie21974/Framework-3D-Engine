@@ -201,7 +201,7 @@ impl Batches {
                 u32::MAX
             };
             let shadow = if cascades != 0 {
-                self.bucket(variant, if visible { lod.max(1) } else { 2 }, cascades)
+                self.bucket(variant, if visible && lod == 0 { 1 } else { 2 }, cascades)
             } else {
                 u32::MAX
             };

@@ -449,6 +449,9 @@ pub struct Renderer {
     environment: Environment,
     surfaces: Surfaces,
     shadow_range: StableRange,
+    /// Cascades as last rendered, so far cascades can skip alternate frames.
+    shadow_cache: Vec<Cascade>,
+    shadow_tick: u64,
     sky: Option<Box<dyn ViewportHook>>,
     extras: Option<Box<dyn ViewportHook>>,
     sky_lighting: Option<SkyLighting>,
@@ -743,6 +746,8 @@ impl Renderer {
             environment,
             surfaces,
             shadow_range: StableRange::default(),
+            shadow_cache: Vec::new(),
+            shadow_tick: 0,
             sky: None,
             extras: None,
             sky_lighting: None,
@@ -962,7 +967,7 @@ impl Renderer {
 
         // Sun shadows: fit cascades to the visible receivers within the shadow distance.
         let wants_shadows = settings.shadows && sun_settings.intensity > 0.0 && sun.y > 0.0;
-        let shadow_frame =
+        let mut shadow_frame =
             camera
                 .filter(|_| wants_shadows)
                 .zip(receivers)
@@ -993,6 +998,24 @@ impl Renderer {
         if self.shadow.size != shadow_size || self.shadow.layers != layers {
             self.shadow = shadow_target(&self.state.device, shadow_size, layers);
             self.lighting_dirty = true;
+            self.shadow_cache.clear();
+        }
+        // Cascades past the second cover distant receivers at coarse texels, so each refreshes
+        // every other frame (alternating) and keeps the matrix its depth slice was drawn with.
+        let mut refresh = [true; MAX_CASCADES];
+        if let Some(frame) = &mut shadow_frame {
+            self.shadow_tick = self.shadow_tick.wrapping_add(1);
+            if self.shadow_cache.len() == frame.cascades.len() {
+                for index in 2..frame.cascades.len() {
+                    if (self.shadow_tick + index as u64) % 2 == 1 {
+                        frame.cascades[index] = self.shadow_cache[index];
+                        refresh[index] = false;
+                    }
+                }
+            }
+            self.shadow_cache.clone_from(&frame.cascades);
+        } else {
+            self.shadow_cache.clear();
         }
 
         // Screen-space effects need the camera decomposition; contact shadows need the sun.
@@ -1239,7 +1262,7 @@ impl Renderer {
         );
 
         if let Some(frame) = &shadow_frame {
-            for index in 0..frame.cascades.len() {
+            for index in (0..frame.cascades.len()).filter(|&index| refresh[index]) {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("Sun shadow cascade"),
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {

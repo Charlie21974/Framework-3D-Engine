@@ -703,7 +703,7 @@ impl VegetationRenderer {
         let cascades: Vec<_> = view
             .cascades
             .iter()
-            .map(|c| Frustum::from_matrix(c.matrix))
+            .map(|c| (Frustum::from_matrix(c.matrix), c.start))
             .collect();
         let sets: Vec<_> = vegetation
             .scatter
@@ -758,7 +758,12 @@ impl VegetationRenderer {
                 let mut distance = visible;
                 let mut mask = 0;
                 if !variants.is_empty() && settings.plant_shadow_distance > 0. {
-                    for (i, cascade) in cascades.iter().enumerate() {
+                    for (i, (cascade, start)) in cascades.iter().enumerate() {
+                        // Receivers within the plant shadow distance only sample cascades
+                        // whose slice starts before it; skip redrawing plants into the rest.
+                        if *start > settings.plant_shadow_distance {
+                            break;
+                        }
                         if let Some(d) =
                             tile_distance(&gpu.scatter, tile, info, reach, eye, cascade)
                             && d <= settings.plant_shadow_distance

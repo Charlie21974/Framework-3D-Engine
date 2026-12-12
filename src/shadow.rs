@@ -93,6 +93,9 @@ pub struct Cascade {
     pub depth_range: f32,
     /// Light-space box covered by the cascade, for caster culling.
     pub light_bounds: Bounds,
+    /// View depth where this cascade's slice begins. On-screen receivers nearer than this
+    /// fall inside an earlier cascade, which the shader selects first.
+    pub start: f32,
 }
 
 impl Cascade {
@@ -194,6 +197,7 @@ pub fn fit_cascades(
                     min: low.extend(min_z - padding),
                     max: high.extend(max_z + padding),
                 },
+                start: splits[index],
             }
         })
         .collect()
