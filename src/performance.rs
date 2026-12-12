@@ -2,6 +2,67 @@ use std::time::{Duration, Instant};
 
 use crate::graphics::RenderStats;
 
+#[derive(Clone, Copy)]
+pub enum Stage {
+    Scripts,
+    Behaviours,
+    Animation,
+    Skinning,
+    Physics,
+    Audio,
+    Terrain,
+    Renderer,
+    Ui,
+}
+const LABELS: [&str; 9] = [
+    "Scripts",
+    "Behaviours",
+    "Animation",
+    "Skinning",
+    "Physics",
+    "Audio",
+    "Terrain sync",
+    "Renderer",
+    "UI",
+];
+#[derive(Default, Clone, Copy)]
+pub struct CpuTimes([Duration; LABELS.len()]);
+
+thread_local! {
+    static CPU: std::cell::Cell<CpuTimes> = Default::default();
+}
+
+impl CpuTimes {
+    pub fn entries(self) -> impl Iterator<Item = (&'static str, f64)> {
+        LABELS
+            .into_iter()
+            .zip(self.0.map(|t| t.as_secs_f64() * 1000.0))
+    }
+}
+
+// The profiler reads the completed frame during editor.draw. Start the new
+// sample immediately after that call, before ticking any systems.
+pub fn cpu_times() -> CpuTimes {
+    CPU.get()
+}
+
+pub fn begin_frame(ui: Duration) {
+    CPU.set(CpuTimes::default());
+    record(Stage::Ui, ui);
+}
+
+pub fn record(stage: Stage, elapsed: Duration) {
+    let mut times = CPU.get();
+    // Animation's wall time includes its skinning phase.
+    let elapsed = if matches!(stage, Stage::Animation) {
+        elapsed.saturating_sub(times.0[Stage::Skinning as usize])
+    } else {
+        elapsed
+    };
+    times.0[stage as usize] += elapsed;
+    CPU.set(times);
+}
+
 const HISTORY_LENGTH: usize = 120;
 const WARMUP: Duration = Duration::from_secs(2);
 const SAMPLE: Duration = Duration::from_secs(8);
@@ -64,6 +125,7 @@ pub struct Benchmark {
     shadow_instances: u64,
     /// Summed GPU time and sample count per pass label, in first-seen order.
     passes: Vec<(&'static str, f64, u64)>,
+    cpu: CpuTimes,
     finished: bool,
 }
 
@@ -86,6 +148,9 @@ impl Benchmark {
         }
         if let Some(interval) = interval.filter(|interval| elapsed - WARMUP >= *interval) {
             self.samples.push(interval.as_secs_f64() * 1_000.0);
+            for (sum, time) in self.cpu.0.iter_mut().zip(CPU.get().0) {
+                *sum += time;
+            }
             self.draws += stats.draws as u64;
             self.triangles += stats.triangles;
             self.culled += stats.culled as u64;
@@ -139,6 +204,13 @@ impl Benchmark {
                 .join(" | ");
             println!("GPU passes (mean): {passes}");
         }
+        let cpu = self
+            .cpu
+            .entries()
+            .map(|(name, ms)| format!("{name} {:.3} ms", ms / count as f64))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        println!("CPU (mean): {cpu}");
         self.finished = true;
         true
     }
@@ -161,6 +233,18 @@ impl Benchmark {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_phases_are_exclusive_and_reset_each_frame() {
+        let ms = Duration::from_millis;
+        begin_frame(ms(1));
+        record(Stage::Skinning, ms(3));
+        record(Stage::Animation, ms(5));
+        assert_eq!(cpu_times().0[Stage::Animation as usize], ms(2));
+        begin_frame(ms(4));
+        assert_eq!(cpu_times().0[Stage::Skinning as usize], Duration::ZERO);
+        assert_eq!(cpu_times().0[Stage::Ui as usize], ms(4));
+    }
 
     #[test]
     fn frame_metrics_use_elapsed_time_and_have_no_startup_sample() {

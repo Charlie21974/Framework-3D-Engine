@@ -65,35 +65,40 @@ fn blended(matrices: &[Mat4], vertex: &SkinVertex) -> Mat4 {
     m
 }
 
-/// Rigid parts share one transform and normal matrix across all vertices.
+#[cfg(test)]
 pub fn skin_cpu(vertices: &[SkinVertex], matrices: &[Mat4]) -> Vec<Vertex> {
+    let mut out = Vec::new();
+    skin_into(vertices, matrices, &mut out);
+    out
+}
+
+/// Rigid parts share one transform and normal matrix across all vertices.
+pub fn skin_into(vertices: &[SkinVertex], matrices: &[Mat4], out: &mut Vec<Vertex>) {
     let rigid = match matrices {
         [m] => Some((*m, normal_matrix(Mat3::from_mat4(*m)))),
         _ => None,
     };
-    vertices
-        .iter()
-        .map(|vertex| {
-            let (m, normals) = rigid.unwrap_or_else(|| {
-                let m = blended(matrices, vertex);
-                (m, normal_matrix(Mat3::from_mat4(m)))
-            });
-            let position = m.transform_point3(Vec3::from(vertex.position));
-            let source = Vec3::from(vertex.normal);
-            let normal = normals * source;
-            let length = normal.length();
-            let normal = if length > 1e-12 {
-                normal / length
-            } else {
-                source
-            };
-            Vertex {
-                position: position.to_array(),
-                normal: normal.to_array(),
-                uv: [vertex.u, vertex.v],
-            }
-        })
-        .collect()
+    out.clear();
+    out.extend(vertices.iter().map(|vertex| {
+        let (m, normals) = rigid.unwrap_or_else(|| {
+            let m = blended(matrices, vertex);
+            (m, normal_matrix(Mat3::from_mat4(m)))
+        });
+        let position = m.transform_point3(Vec3::from(vertex.position));
+        let source = Vec3::from(vertex.normal);
+        let normal = normals * source;
+        let length = normal.length();
+        let normal = if length > 1e-12 {
+            normal / length
+        } else {
+            source
+        };
+        Vertex {
+            position: position.to_array(),
+            normal: normal.to_array(),
+            uv: [vertex.u, vertex.v],
+        }
+    }));
 }
 
 #[cfg(test)]
