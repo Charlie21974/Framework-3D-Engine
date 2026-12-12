@@ -7,6 +7,7 @@ use std::{
 
 use glam::{Vec2, Vec3};
 use image::{ExtendedColorType, ImageEncoder, RgbImage, RgbaImage, codecs::jpeg::JpegEncoder};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -112,10 +113,18 @@ impl Heightfield {
     }
 
     pub fn normal_grid(&self) -> Vec<Vec3> {
-        (0..self.resolution[1])
-            .flat_map(|row| (0..self.resolution[0]).map(move |column| (column, row)))
-            .map(|(column, row)| self.sample_normal(column, row))
-            .collect()
+        let [width, height] = self.resolution;
+        let sample = |i: u32| self.sample_normal(i % width, i / width);
+        let cells = 0..width * height;
+        if cells.len() >= 65536 {
+            cells
+                .into_par_iter()
+                .with_min_len(4096)
+                .map(sample)
+                .collect()
+        } else {
+            cells.map(sample).collect()
+        }
     }
 
     /// Bilinear blend of per-sample values fetched by sample index.
@@ -705,32 +714,37 @@ impl Terrain {
             (&base.maps, base.tile.max(1e-3))
         });
         let world_uv = move |point: Vec2| [point.x / tile, point.y / tile];
-        let mut parts = Vec::with_capacity((chunk_count * self.lod_count) as usize);
-        for chunk in 0..chunk_count {
-            let cell = [chunk % columns, chunk / columns];
-            let paged = page.as_ref().filter(|(low, high, ..)| {
-                (low[0]..=high[0]).contains(&cell[0]) && (low[1]..=high[1]).contains(&cell[1])
-            });
-            type UvMapping = Box<dyn Fn(Vec2) -> [f32; 2]>;
-            let (maps, uv): (&SurfaceMaps, UvMapping) = match paged {
-                Some((_, _, min, size, maps)) => {
-                    let (min, size) = (*min, *size);
-                    (
-                        maps,
-                        Box::new(move |point: Vec2| ((point - min) / size).to_array()),
-                    )
-                }
-                None => (base_maps, Box::new(world_uv)),
-            };
-            for lod in 0..self.lod_count {
-                parts.push(AssetPart {
-                    name: format!("Chunk {:02}·{:02} LOD {lod}", cell[0], cell[1]),
-                    mesh: Arc::new(self.chunk_mesh(chunk, lod, &normals, &*uv)),
-                    material,
-                    maps: maps.clone(),
+        // Indexed collection preserves part = chunk * lod_count + lod.
+        let parts = (0..chunk_count)
+            .into_par_iter()
+            .flat_map_iter(|chunk| {
+                let mut parts = Vec::with_capacity(self.lod_count as usize);
+                let cell = [chunk % columns, chunk / columns];
+                let paged = page.as_ref().filter(|(low, high, ..)| {
+                    (low[0]..=high[0]).contains(&cell[0]) && (low[1]..=high[1]).contains(&cell[1])
                 });
-            }
-        }
+                type UvMapping = Box<dyn Fn(Vec2) -> [f32; 2]>;
+                let (maps, uv): (&SurfaceMaps, UvMapping) = match paged {
+                    Some((_, _, min, size, maps)) => {
+                        let (min, size) = (*min, *size);
+                        (
+                            maps,
+                            Box::new(move |point: Vec2| ((point - min) / size).to_array()),
+                        )
+                    }
+                    None => (base_maps, Box::new(world_uv)),
+                };
+                for lod in 0..self.lod_count {
+                    parts.push(AssetPart {
+                        name: format!("Chunk {:02}·{:02} LOD {lod}", cell[0], cell[1]),
+                        mesh: Arc::new(self.chunk_mesh(chunk, lod, &normals, &*uv)),
+                        material,
+                        maps: maps.clone(),
+                    });
+                }
+                parts
+            })
+            .collect();
         Ok(Asset {
             source: None,
             id: self.asset,
@@ -949,30 +963,42 @@ pub fn full_detail(scene: &mut Scene) {
 
 /// Points every terrain chunk entity at the mesh for its current detail level.
 pub fn update_lods(scene: &mut Scene, eye: Vec3) {
-    let Some(terrain) = scene.terrain.clone() else {
+    let Some(terrain) = scene.terrain.as_ref() else {
         return;
     };
     let lods = terrain.lod_count.max(1);
     let parts = terrain.chunk_count() * lods;
-    let mut changes = Vec::new();
-    for (index, entity) in scene.entities.iter().enumerate() {
-        let Some(MeshKind::Imported { asset, part }) = entity.mesh else {
-            continue;
+    let select = |(index, entity): (usize, &crate::scene::Entity)| {
+        let MeshKind::Imported { asset, part } = entity.mesh? else {
+            return None;
         };
         if asset != terrain.asset || part >= parts {
-            continue;
+            return None;
         }
         let world = scene.world_matrix(entity.id);
         if world.determinant().abs() <= 1e-8 {
-            continue;
+            return None;
         }
         let local_eye = world.inverse().transform_point3(eye);
         let (chunk, lod) = (part / lods, part % lods);
         let next = select_lod(terrain.chunk_distance(chunk, local_eye), lod, lods);
-        if next != lod {
-            changes.push((index, terrain.part(chunk, next)));
-        }
-    }
+        (next != lod).then(|| (index, terrain.part(chunk, next)))
+    };
+    let changes: Vec<_> = if terrain.chunk_count() >= 128 {
+        scene
+            .entities
+            .par_iter()
+            .enumerate()
+            .filter_map(select)
+            .collect()
+    } else {
+        scene
+            .entities
+            .iter()
+            .enumerate()
+            .filter_map(select)
+            .collect()
+    };
     for (index, part) in changes {
         scene.entities[index].mesh = Some(MeshKind::Imported {
             asset: terrain.asset,
@@ -1329,6 +1355,39 @@ mod tests {
         );
         assert_eq!(select_lod(41.0, 2, 4), 2);
         assert_eq!(select_lod(39.0, 2, 4), 1);
+    }
+
+    #[test]
+    fn parallel_chunks_keep_lod_indices() {
+        let terrain = Terrain::new(bumpy([129, 65], 32.0), 8, 4, 9);
+        let asset = terrain
+            .build_asset(&[], "Terrain", Material::default())
+            .unwrap();
+        let mut scene = Scene::empty();
+        for chunk in 0..terrain.chunk_count() {
+            let part = terrain.part(chunk, 0);
+            let vertex = &asset.parts[part as usize].mesh.vertices[0];
+            assert_eq!(
+                Vec2::new(vertex.position[0], vertex.position[2]),
+                terrain.chunk_rect(chunk).0
+            );
+            scene.entities.push(crate::scene::Entity {
+                id: chunk + 1,
+                mesh: Some(MeshKind::Imported { asset: 9, part }),
+                ..Default::default()
+            });
+        }
+        scene.terrain = Some(Arc::new(terrain));
+        update_lods(&mut scene, Vec3::splat(500.0));
+        for (i, e) in scene.entities.iter().enumerate() {
+            assert_eq!(
+                e.mesh,
+                Some(MeshKind::Imported {
+                    asset: 9,
+                    part: i as u32 * 4 + 3
+                })
+            );
+        }
     }
 
     #[test]

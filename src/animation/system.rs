@@ -10,6 +10,7 @@ use std::{
 
 use eframe::egui::{self, RichText, Ui};
 use glam::{EulerRot, Quat, Vec3};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -241,7 +242,8 @@ fn animator_inspector(ui: &mut Ui, value: &mut Value) -> bool {
 pub struct SkinnedPart {
     pub entity: u32,
     pub kind: MeshKind,
-    pub mesh: Mesh,
+    pub mesh: Arc<Mesh>,
+    pub bounds: Option<crate::visibility::Bounds>,
 }
 
 /// None leaves the last frame on screen during Pause. An empty frame clears it.
@@ -251,6 +253,7 @@ struct Binding {
     entity: u32,
     kind: MeshKind,
     original: Arc<Mesh>,
+    mesh: Arc<Mesh>,
 }
 
 // Both glTF loaders visit nodes parent-first and emit triangles in primitive order.
@@ -293,6 +296,7 @@ fn bind_parts(frame: &Frame<'_>, id: u32, model: &CharacterModel) -> Result<Vec<
                 entity: child.id,
                 kind,
                 original: original.clone(),
+                mesh: Arc::default(),
             });
         }
     }
@@ -309,6 +313,61 @@ struct Instance {
     parts: Vec<Binding>,
     controller: Controller,
     speed: f32,
+    batch: Vec<SkinnedPart>,
+}
+
+struct Job<'a> {
+    id: u32,
+    instance: &'a mut Instance,
+    output: super::controller::Output,
+}
+
+impl<'a> Job<'a> {
+    fn sample((id, instance): (u32, &'a mut Instance), dt: f32) -> Self {
+        let output = instance.controller.update(dt * instance.speed);
+        Self {
+            id,
+            instance,
+            output,
+        }
+    }
+
+    fn skin(&mut self, scene: &crate::scene::Scene) {
+        if !scene.is_visible(self.id) {
+            return;
+        }
+        let model = self.instance.controller.model();
+        let joints = model.skeleton.model_matrices(&self.output.pose);
+        for binding in &mut self.instance.parts {
+            let MeshKind::Imported { part, .. } = binding.kind else {
+                continue;
+            };
+            if !scene.is_visible(binding.entity) {
+                continue;
+            }
+            let skin = &model.meshes[part as usize];
+            // Reuse storage after upload. A consumer retaining an earlier
+            // output must still see that frame's original vertices.
+            if Arc::strong_count(&binding.mesh) != 1 {
+                binding.mesh = Arc::default();
+            }
+            let mesh = Arc::get_mut(&mut binding.mesh).unwrap();
+            super::skinning::skin_into(
+                &skin.vertices,
+                &skin.skin_matrices(&joints),
+                &mut mesh.vertices,
+            );
+            for (vertex, source) in mesh.vertices.iter_mut().zip(&binding.original.vertices) {
+                vertex.uv = source.uv;
+            }
+            self.instance.batch.push(SkinnedPart {
+                entity: binding.entity,
+                kind: binding.kind,
+                bounds: crate::visibility::Bounds::from_mesh(mesh),
+                mesh: binding.mesh.clone(),
+            });
+        }
+    }
 }
 
 /// Runs every `animator` component while playing.
@@ -317,6 +376,8 @@ pub struct Animation {
     cache: HashMap<PathBuf, Arc<CharacterModel>>,
     instances: BTreeMap<u32, Instance>,
     output: SharedOutput,
+    #[cfg(test)]
+    force_serial: bool,
 }
 
 impl Animation {
@@ -385,6 +446,7 @@ impl System for Animation {
                     parts,
                     controller,
                     speed: animator.speed,
+                    batch: Vec::new(),
                 })
             });
             match built {
@@ -435,50 +497,56 @@ impl System for Animation {
         if self.instances.is_empty() {
             return;
         }
-        let mut parts = Vec::new();
-        for (&id, instance) in &mut self.instances {
-            let Some(entity) = frame.scene.entities.iter_mut().find(|e| e.id == id) else {
-                continue;
-            };
-            let output = instance.controller.update(frame.dt * instance.speed);
-            apply_motion(&mut entity.transform, output.motion);
+        // Keep controller order for root motion, notifications and draw order.
+        let scene = &*frame.scene;
+        let dt = frame.dt;
+        let visible = Rc::strong_count(&self.output) > 1;
+        let parallel = self.instances.len() > 1;
+        #[cfg(test)]
+        let parallel = parallel && !self.force_serial;
+        let active: Vec<_> = self
+            .instances
+            .iter_mut()
+            .filter(|(id, _)| scene.entity(**id).is_some())
+            .map(|(&id, instance)| (id, instance))
+            .collect();
+        let mut jobs: Vec<_> = if parallel {
+            active
+                .into_par_iter()
+                .map(|item| Job::sample(item, dt))
+                .collect()
+        } else {
+            active
+                .into_iter()
+                .map(|item| Job::sample(item, dt))
+                .collect()
+        };
+        if visible {
+            let skin_start = std::time::Instant::now();
+            if parallel {
+                jobs.par_iter_mut().for_each(|job| job.skin(scene));
+            } else {
+                jobs.iter_mut().for_each(|job| job.skin(scene));
+            }
+            crate::performance::record(crate::performance::Stage::Skinning, skin_start.elapsed());
+        }
+        let mut parts = Vec::with_capacity(jobs.iter().map(|j| j.instance.batch.len()).sum());
+        for Job {
+            id,
+            instance,
+            output,
+        } in jobs
+        {
+            apply_motion(
+                &mut frame.scene.entity_mut(id).unwrap().transform,
+                output.motion,
+            );
             for name in output.events {
                 frame
                     .events
                     .push(Event::AnimationNotify { entity: id, name });
             }
-            if Rc::strong_count(&self.output) == 1 || !frame.scene.is_visible(id) {
-                continue;
-            }
-            let model = instance.controller.model();
-            let joints = model.skeleton.model_matrices(&output.pose);
-            for &Binding {
-                entity,
-                kind,
-                ref original,
-            } in &instance.parts
-            {
-                let MeshKind::Imported { part, .. } = kind else {
-                    continue;
-                };
-                if !frame.scene.is_visible(entity) {
-                    continue;
-                }
-                let skin = &model.meshes[part as usize];
-                let mut vertices =
-                    super::skinning::skin_cpu(&skin.vertices, &skin.skin_matrices(&joints));
-                for (vertex, source) in vertices.iter_mut().zip(&original.vertices) {
-                    vertex.uv = source.uv;
-                }
-                parts.push(SkinnedPart {
-                    entity,
-                    kind,
-                    mesh: Mesh {
-                        vertices,
-                        indices: Vec::new(),
-                    },
-                });
-            }
+            parts.append(&mut instance.batch);
         }
         *self.output.borrow_mut() = Some(parts);
     }
@@ -519,6 +587,60 @@ mod tests {
             entity.components.insert(ANIMATOR.into(), bad.clone());
             assert!(components::validate(&entity).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn parallel_robot_frames_match_serial() {
+        let asset = crate::assets::import(&resolve_model(DEFAULT_MODEL), 42).unwrap();
+        let mut scene = Scene::empty();
+        for speed in [0.6, 1.0, 1.4, 2.0] {
+            let id = scene.place_model(&asset).unwrap();
+            scene
+                .entity_mut(id)
+                .unwrap()
+                .set_component(ANIMATOR, &json!({"clip":"Dance","speed":speed}))
+                .unwrap();
+        }
+        let run = |force_serial| {
+            let mut scene = scene.clone();
+            let animation = Animation {
+                force_serial,
+                ..Default::default()
+            };
+            let output = animation.output();
+            let mut runtime = Runtime::default();
+            runtime.register(Box::new(animation));
+            let mut camera = Camera::default();
+            let geometry = Geometry::new();
+            let input = Input::default();
+            let mut frames = Vec::new();
+            for tick in 0..5 {
+                let world = World {
+                    scene: &mut scene,
+                    assets: std::slice::from_ref(&asset),
+                    geometry: &geometry,
+                    camera: &mut camera,
+                    input: &input,
+                };
+                if tick == 0 {
+                    runtime.play(world).unwrap();
+                    continue;
+                }
+                runtime.update(world, 0.05);
+                let parts = output.borrow_mut().take().unwrap();
+                assert_eq!(parts.len(), asset.parts.len() * 4);
+                for part in parts {
+                    frames.push((
+                        part.entity,
+                        part.kind,
+                        part.bounds,
+                        bytemuck::cast_slice::<_, u8>(&part.mesh.vertices).to_vec(),
+                    ));
+                }
+            }
+            (serde_json::to_value(scene).unwrap(), frames)
+        };
+        assert_eq!(run(true), run(false));
     }
 
     #[test]

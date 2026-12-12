@@ -903,6 +903,14 @@ impl Renderer {
     }
 
     pub fn render(&mut self, view: View<'_>) -> egui::TextureId {
+        self.surfaces
+            .poll(&self.state.device, &self.state.queue, |old, new| {
+                for mesh in &mut self.meshes {
+                    if &mesh.material == old {
+                        mesh.material = new.clone();
+                    }
+                }
+            });
         let settings = view.settings;
         let (timing_slot, gpu_sample) = self
             .timer

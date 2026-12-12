@@ -19,6 +19,7 @@ pub struct Profiler {
     gpu: VecDeque<f32>,
     paused: bool,
     frozen_cpu: Vec<f32>,
+    stages: crate::performance::CpuTimes,
 }
 
 #[derive(Debug, PartialEq)]
@@ -57,6 +58,7 @@ impl Profiler {
         if self.paused {
             return;
         }
+        self.stages = crate::performance::cpu_times();
         if let Some(sample) = gpu_sample {
             if self.gpu.len() == SAMPLES {
                 self.gpu.pop_front();
@@ -100,6 +102,13 @@ impl Profiler {
                 ui.columns(2, |columns| {
                     timing_table(&mut columns[0], &cpu, &gpu, metrics);
                     workload_table(&mut columns[1], metrics);
+                    columns[0].separator();
+                    columns[0].strong("CPU · last frame");
+                    egui::Grid::new("cpu_stages").show(&mut columns[0], |ui| {
+                        for (label, ms) in self.stages.entries() {
+                            row(ui, label, format!("{ms:.3} ms"));
+                        }
+                    });
                 });
             });
     }

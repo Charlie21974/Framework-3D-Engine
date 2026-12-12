@@ -92,29 +92,8 @@ fn split(parts: &[crate::assets::AssetPart]) -> Vec<Variant> {
 
 pub(super) struct Model {
     pub variants: Vec<Variant>,
-    pub maps: [Vec<RgbaImage>; 3],
+    pub maps: [RgbaImage; 3],
     pub cutoff: f32,
-}
-
-fn mips(mut pixels: RgbaImage, alpha: bool) -> Vec<RgbaImage> {
-    let mut result = Vec::new();
-    while pixels.width() > 1 || pixels.height() > 1 {
-        let mut next = image::imageops::thumbnail(
-            &pixels,
-            (pixels.width() / 2).max(1),
-            (pixels.height() / 2).max(1),
-        );
-        if alpha {
-            // Keep fine foliage visible as coverage is averaged into lower mips.
-            for pixel in next.pixels_mut() {
-                pixel[3] = (f32::from(pixel[3]) * 1.12).min(255.) as u8;
-            }
-        }
-        result.push(pixels);
-        pixels = next;
-    }
-    result.push(pixels);
-    result
 }
 
 pub(super) fn load(id: &str) -> Result<Model, Box<dyn std::error::Error + Send + Sync>> {
@@ -144,7 +123,7 @@ pub(super) fn load(id: &str) -> Result<Model, Box<dyn std::error::Error + Send +
     }
     Ok(Model {
         variants,
-        maps: [mips(color, true), mips(normal, false), mips(arm, false)],
+        maps: [color, normal, arm],
         cutoff: maps.alpha_cutoff.unwrap_or(0.5),
     })
 }

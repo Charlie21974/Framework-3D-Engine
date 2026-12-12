@@ -81,7 +81,7 @@ impl Geometry {
                 (IslandCore, island_core()),
             ]
             .into_iter()
-            .map(|(kind, mesh)| (kind, Arc::new(mesh)))
+            .map(|(kind, mesh)| (kind, Arc::new(crate::lod::optimize(mesh))))
             .collect(),
         }
     }
@@ -100,14 +100,14 @@ pub fn reduced_mesh(kind: MeshKind, mesh: &Mesh) -> Option<Mesh> {
         MeshKind::Cone => prism(4, true),
         MeshKind::Sphere => sphere(12, 8),
         MeshKind::Torus => torus(32, 6),
-        MeshKind::Imported { .. } => return cluster_mesh(mesh),
+        MeshKind::Imported { .. } => return cluster_mesh(mesh).map(crate::lod::optimize),
         _ => return None,
     };
-    (reduced.indices.len() < mesh.indices.len()).then_some(reduced)
+    (reduced.indices.len() < mesh.indices.len()).then(|| crate::lod::optimize(reduced))
 }
 
 impl Mesh {
-    fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3) {
+    pub(crate) fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3) {
         let normal = (b - a).cross(c - a).normalize();
         let first = self.vertices.len() as u32;
         self.vertices
@@ -160,7 +160,7 @@ fn radial(index: usize, count: usize, radius: f32, height: f32, phase: f32) -> V
     Vec3::new(radius * cos, height, radius * sin)
 }
 
-fn prism(sides: usize, cone: bool) -> Mesh {
+pub(crate) fn prism(sides: usize, cone: bool) -> Mesh {
     let mut mesh = Mesh::default();
     let top = Vec3::Y * 0.5;
     let bottom = Vec3::NEG_Y * 0.5;
