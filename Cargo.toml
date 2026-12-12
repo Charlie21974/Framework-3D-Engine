@@ -17,7 +17,7 @@ rfd = "0.15"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }
 half = { version = "2", features = ["bytemuck"] }
-rhai = { version = "1.27", features = ["serde"] }
+rhai = { version = "1.27", features = ["serde", "debugging"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 wgpu = { version = "27.0.1", default-features = false, features = ["dx12", "vulkan"] }

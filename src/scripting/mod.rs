@@ -1,5 +1,5 @@
 //! Rhai scripting. A `script` component attaches a `.rhai` file from the project (or inline
-//! source) to an entity; [`ScriptSystem`] runs it in play mode inside a sandboxed engine.
+//! source) to an entity; [`system::ScriptSystem`] runs it in play mode inside a sandboxed engine.
 //!
 //! A script may define any of these functions. `this` is the instance's state map, which
 //! starts with the component's parameters and survives hot reloads.
@@ -33,7 +33,7 @@ use serde_json::{Map, Value};
 
 use crate::components::ComponentInfo;
 
-pub use system::{FrameStart, ScriptSystem, systems};
+pub use system::systems;
 
 pub const SCRIPT: &str = "script";
 /// The folder under the project root that holds scripts and importable modules.
@@ -143,13 +143,22 @@ pub(crate) fn resolve_inside(base: &Path, relative: &str) -> Result<PathBuf, Str
 }
 
 pub(crate) fn read_source(path: &Path, label: &str) -> Result<String, String> {
-    let size = std::fs::metadata(path)
-        .map_err(|error| format!("{label}: {error}"))?
-        .len();
-    if size > MAX_SOURCE_BYTES as u64 {
+    use std::io::Read;
+    let metadata = std::fs::metadata(path).map_err(|error| format!("{label}: {error}"))?;
+    if !metadata.is_file() {
+        return Err(format!("{label}: expected a regular file"));
+    }
+    let mut source = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| {
+            file.take(MAX_SOURCE_BYTES as u64 + 1)
+                .read_to_string(&mut source)
+        })
+        .map_err(|error| format!("{label}: {error}"))?;
+    if source.len() > MAX_SOURCE_BYTES {
         return Err(format!("{label}: file is over {MAX_SOURCE_BYTES} bytes"));
     }
-    std::fs::read_to_string(path).map_err(|error| format!("{label}: {error}"))
+    Ok(source)
 }
 
 /// The folder script paths are relative to: the saved scene's folder, or for an unsaved
@@ -191,6 +200,55 @@ impl ScriptRoot {
     }
 }
 
+/// Edit a caller-owned buffer. Checking compiles without executing user code.
+/// Pass runtime log lines to show errors for this source alongside syntax errors.
+pub fn script_editor_ui(ui: &mut Ui, label: &str, source: &mut String, log: &[String]) -> bool {
+    let id = ui.make_persistent_id(("rhai_check", label));
+    let changed = ui
+        .add(
+            egui::TextEdit::multiline(source)
+                .code_editor()
+                .desired_rows(10)
+                .desired_width(f32::INFINITY),
+        )
+        .changed();
+    if changed {
+        ui.data_mut(|data| data.remove::<Result<(), String>>(id));
+    }
+    ui.horizontal(|ui| {
+        if ui.button("Check syntax").clicked() {
+            let result = if source.len() > MAX_SOURCE_BYTES {
+                Err(format!("{label} exceeds {MAX_SOURCE_BYTES} bytes"))
+            } else {
+                engine::checker()
+                    .compile(source.as_str())
+                    .map(drop)
+                    .map_err(|error| engine::Diagnostic::parse(&error, label).render())
+            };
+            ui.data_mut(|data| data.insert_temp(id, result));
+        }
+        ui.weak(format!("{} lines", source.lines().count()));
+    });
+    let color = ui.visuals().error_fg_color;
+    match ui.data_mut(|data| data.get_temp::<Result<(), String>>(id)) {
+        Some(Ok(())) => {
+            ui.label("Syntax OK");
+        }
+        Some(Err(message)) => {
+            ui.colored_label(color, message);
+        }
+        None => {}
+    }
+    for error in log
+        .iter()
+        .filter_map(|line| engine::Diagnostic::from_log(line))
+        .filter(|error| error.source == label)
+    {
+        ui.colored_label(color, error.render());
+    }
+    changed
+}
+
 fn script_inspector(ui: &mut Ui, value: &mut Value) -> bool {
     let Ok(mut script) = Script::deserialize(&*value) else {
         ui.label(RichText::new("This script's data is invalid.").weak());
@@ -213,12 +271,7 @@ fn script_inspector(ui: &mut Ui, value: &mut Value) -> bool {
     }
     if script.path.is_empty() {
         ui.label("Inline source");
-        ui.add(
-            egui::TextEdit::multiline(&mut script.source)
-                .code_editor()
-                .desired_rows(6)
-                .desired_width(f32::INFINITY),
-        );
+        script_editor_ui(ui, "inline", &mut script.source, &[]);
     }
     ui.label("Parameters");
     params_ui(ui, &mut script.params);
@@ -245,7 +298,9 @@ fn params_ui(ui: &mut Ui, params: &mut Map<String, Value>) {
                 }
                 Value::Number(number) => {
                     let mut float = number.as_f64().unwrap_or(0.0);
-                    if ui.add(egui::DragValue::new(&mut float).speed(0.05)).changed()
+                    if ui
+                        .add(egui::DragValue::new(&mut float).speed(0.05))
+                        .changed()
                         && let Some(new) = serde_json::Number::from_f64(float)
                     {
                         *number = new;

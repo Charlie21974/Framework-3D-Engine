@@ -99,7 +99,7 @@ impl Harness {
         let mut entity = Entity {
             id,
             name: name.into(),
-            ..Entity::default()
+            ..Default::default()
         };
         if !script.is_null() {
             entity.components.insert(SCRIPT.into(), script);
@@ -264,7 +264,10 @@ fn scripts_move_entities_find_others_and_edit_components() {
     let target = h.entity(target);
     assert_eq!(target.transform.position, Vec3::new(1.0, 2.0, 3.0));
     assert_eq!(target.transform.scale, Vec3::splat(4.0));
-    assert_eq!(target.components["rotator"]["degrees_per_second"], json!(10));
+    assert_eq!(
+        target.components["rotator"]["degrees_per_second"],
+        json!(10)
+    );
 }
 
 #[test]
@@ -401,7 +404,10 @@ fn an_infinite_loop_is_stopped_with_an_error_and_not_rerun() {
         "Spinner",
         inline("fn update(dt) {\n    loop {\n        this.x = 1;\n    }\n}"),
     );
-    h.add("Fine", inline("fn update(dt) { set_position(vec3(1, 1, 1)); }"));
+    h.add(
+        "Fine",
+        inline("fn update(dt) { set_position(vec3(1, 1, 1)); }"),
+    );
     h.play();
     let begun = Instant::now();
     h.step(0.1);
@@ -437,7 +443,10 @@ fn the_time_limit_stops_slow_calls() {
 fn sandbox_limits_cover_recursion_strings_arrays_and_maps() {
     let dir = project();
     let mut h = Harness::new(dir.path(), Limits::default());
-    h.add("Deep", inline("fn down(n) { down(n + 1) } fn start() { down(0); }"));
+    h.add(
+        "Deep",
+        inline("fn down(n) { down(n + 1) } fn start() { down(0); }"),
+    );
     h.add(
         "String",
         inline("fn start() { let s = \"xx\"; loop { s += s; } }"),
@@ -453,11 +462,21 @@ fn sandbox_limits_cover_recursion_strings_arrays_and_maps() {
     h.play();
     let errors: Vec<_> = h.log.iter().filter(|l| l.contains(": error: ")).collect();
     assert_eq!(errors.len(), 4, "{:?}", h.log);
-    assert!(h.logged("inline:Deep") && h.logged("Stack overflow"), "{:?}", h.log);
-    for (name, what) in [("String", "string"), ("Array", "array"), ("Map", "object map")] {
+    assert!(
+        h.logged("inline:Deep") && h.logged("Stack overflow"),
+        "{:?}",
+        h.log
+    );
+    for (name, what) in [
+        ("String", "string"),
+        ("Array", "array"),
+        ("Map", "object map"),
+    ] {
         assert!(
-            h.log.iter().any(|l| l.starts_with(&format!("inline:{name}"))
-                && l.to_lowercase().contains(&format!("{what} too large")))
+            h.log
+                .iter()
+                .any(|l| l.starts_with(&format!("inline:{name}"))
+                    && l.to_lowercase().contains(&format!("{what} too large")))
                 || h.log
                     .iter()
                     .any(|l| l.starts_with(&format!("inline:{name}")) && l.contains("too large")),
@@ -492,8 +511,10 @@ fn imports_only_resolve_inside_the_scripts_folder() {
     assert!(h.logged("inline:Good: 42"), "{:?}", h.log);
     for name in ["Up", "Absolute"] {
         assert!(
-            h.log.iter().any(|l| l.starts_with(&format!("inline:{name}:"))
-                && l.contains("imports are limited to the project's scripts folder")),
+            h.log
+                .iter()
+                .any(|l| l.starts_with(&format!("inline:{name}:"))
+                    && l.contains("imports are limited to the project's scripts folder")),
             "{name}: {:?}",
             h.log
         );
@@ -601,7 +622,11 @@ fn errors_report_the_file_and_line() {
         "broken.rhai",
         "fn start() {\n    let a = 1;\n    let b = a + missing_function();\n}\n",
     );
-    write(dir.path(), "typo.rhai", "fn update(dt) {\n\n    let x = ;\n}\n");
+    write(
+        dir.path(),
+        "typo.rhai",
+        "fn update(dt) {\n\n    let x = ;\n}\n",
+    );
     write(
         dir.path(),
         "lib.rhai",
@@ -655,20 +680,8 @@ mod examples {
         );
         let trigger = h.add("Door trigger", serde_json::Value::Null);
         h.events.borrow_mut().extend([
-            (
-                2,
-                Event::TriggerEntered {
-                    trigger,
-                    other: 99,
-                },
-            ),
-            (
-                10,
-                Event::TriggerExited {
-                    trigger,
-                    other: 99,
-                },
-            ),
+            (2, Event::TriggerEntered { trigger, other: 99 }),
+            (10, Event::TriggerExited { trigger, other: 99 }),
         ]);
         h.play();
         h.step(0.1);
@@ -677,7 +690,11 @@ mod examples {
             h.step(0.1);
         }
         // Fully open after 0.5 s at speed 2.
-        assert!((h.entity(door).transform.position.y - 2.0).abs() < 1e-4, "{:?}", h.log);
+        assert!(
+            (h.entity(door).transform.position.y - 2.0).abs() < 1e-4,
+            "{:?}",
+            h.log
+        );
         assert!(h.logged("scripts/door.rhai: door opening"));
         assert!(h.requests.borrow().contains(&Request::PlaySound {
             entity: Some(door),
@@ -760,4 +777,97 @@ fn project_root_prefers_the_scene_folder() {
     let root = project_root(Some(Path::new("C:/games/level/main.fw3d")));
     assert_eq!(root, Path::new("C:/games/level"));
     let _ = Harness::new(&root, Limits::default()).root.scripts_dir();
+}
+
+#[test]
+fn shared_nested_imports_reload_without_repeating_initialization_each_frame() {
+    let dir = project();
+    write(dir.path(), "inner.rhai", "fn value() { 1 }");
+    write(
+        dir.path(),
+        "outer.rhai",
+        r#"import "inner" as i; fn value() { i::value() }"#,
+    );
+    let mut h = Harness::new(dir.path(), Limits::default());
+    for name in ["A", "B"] {
+        h.add(
+            name,
+            inline(
+                r#"
+            import "outer" as o;
+            log("loaded");
+            fn update(dt) { set_position(vec3(o::value(), 0, 0)); }
+        "#,
+            ),
+        );
+    }
+    h.play();
+    h.step(0.1);
+    h.step(0.1);
+    assert_eq!(h.log.len(), 2, "{:?}", h.log);
+    for id in [1, 2] {
+        assert_eq!(h.entity(id).transform.position.x, 1.0);
+    }
+    write(dir.path(), "inner.rhai", "fn value() { 42 }");
+    h.step(0.1);
+    for id in [1, 2] {
+        assert_eq!(h.entity(id).transform.position.x, 42.0, "{:?}", h.log);
+    }
+}
+
+#[test]
+fn circular_imports_stop_at_the_module_budget() {
+    let dir = project();
+    write(dir.path(), "cycle.rhai", r#"import "cycle" as c;"#);
+    let mut h = Harness::new(
+        dir.path(),
+        Limits {
+            modules: 3,
+            ..Default::default()
+        },
+    );
+    h.add("Cycle", inline(r#"import "cycle" as c;"#));
+    h.play();
+    assert!(h.logged("scripts/cycle.rhai:1: error:"), "{:?}", h.log);
+}
+
+#[test]
+fn editor_checks_syntax_without_running_code() {
+    let checker = engine::checker();
+    assert!(checker.compile("loop {}").is_ok());
+    let error = checker.compile("fn start() {\n let x = ; }").unwrap_err();
+    assert_eq!(Diagnostic::parse(&error, "inline").line, Some(2));
+    let ctx = egui::Context::default();
+    let mut source = INLINE_TEMPLATE.to_string();
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            assert!(!script_editor_ui(
+                ui,
+                "inline",
+                &mut source,
+                &["inline:2: error: test".into()]
+            ));
+        });
+    });
+    assert_eq!(source, INLINE_TEMPLATE);
+}
+
+#[test]
+fn inline_edit_survives_history_and_scene_storage() {
+    let dir = project();
+    let mut h = Harness::new(dir.path(), Limits::default());
+    h.add("Editor", script_default());
+    let mut history = crate::history::History::default();
+    history.record("Edit script", None, h.scene.clone(), Instant::now());
+    let source = r#"fn start() { log("restored"); }"#;
+    h.scene.entities[0].components.get_mut(SCRIPT).unwrap()["source"] = json!(source);
+    history.undo(&mut h.scene).unwrap();
+    assert_eq!(h.entity(1).components[SCRIPT]["source"], INLINE_TEMPLATE);
+    history.redo(&mut h.scene).unwrap();
+    let path = dir.path().join("test.fw3d");
+    crate::storage::save(&path, &h.scene, &[]).unwrap();
+    h.scene = crate::storage::load(&path).unwrap().0;
+    assert_eq!(h.entity(1).components[SCRIPT]["source"], source);
+    h.play();
+    assert!(h.logged("inline:Editor: restored"), "{:?}", h.log);
 }

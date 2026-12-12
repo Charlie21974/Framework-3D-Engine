@@ -44,8 +44,8 @@ impl Default for Limits {
             expression_depth: 64,
             function_expression_depth: 32,
             string_bytes: 64 * 1024,
-            array_items: 10_000,
-            map_items: 10_000,
+            array_items: 512,
+            map_items: 512,
             modules: 16,
             variables: 512,
             functions: 256,
@@ -82,24 +82,70 @@ pub fn checker() -> Engine {
 
 /// Stops a call that runs longer than its time budget.
 #[derive(Clone, Default)]
-pub struct Deadline(Rc<Cell<Option<Instant>>>);
+pub struct Deadline {
+    end: Rc<Cell<Option<Instant>>>,
+    line: Rc<Cell<Option<usize>>>,
+}
 
 impl Deadline {
     pub fn arm(&self, budget: Duration) {
-        self.0.set(Some(Instant::now() + budget));
+        self.line.set(None);
+        self.end.set(Some(Instant::now() + budget));
     }
 
     pub fn disarm(&self) {
-        self.0.set(None);
+        self.end.set(None);
+    }
+
+    pub fn last_line(&self) -> Option<usize> {
+        self.line.get()
     }
 
     pub fn install(&self, engine: &mut Engine) {
+        // Rhai replaces system error positions with the native caller position
+        // (none) when unwinding a hook. Remember the last executed line.
+        let line = self.line.clone();
+        let max_map = engine.max_map_size();
+        #[allow(deprecated)] // Rhai marks its debugger API as volatile.
+        engine.register_debugger(
+            |_, debugger| debugger,
+            move |ctx, event, node, _, pos| {
+                // Indexed assignment checks the value, not the containing map in Rhai 1.27.
+                // Check live maps at statement boundaries without cloning their contents.
+                if matches!(node, rhai::ASTNode::Stmt(_))
+                    && max_map > 0
+                    && ctx
+                        .scope()
+                        .iter_raw()
+                        .map(|(_, _, v)| v)
+                        .chain(ctx.this_ptr())
+                        .any(|v| {
+                            v.is_map()
+                                && v.read_lock::<rhai::Map>()
+                                    .is_some_and(|m| m.len() > max_map)
+                        })
+                {
+                    return Err(Box::new(EvalAltResult::ErrorDataTooLarge(
+                        "Object map".into(),
+                        pos,
+                    )));
+                }
+                if matches!(
+                    event,
+                    rhai::debugger::DebuggerEvent::Step | rhai::debugger::DebuggerEvent::Start
+                ) && pos.line().is_some()
+                {
+                    line.set(pos.line());
+                }
+                Ok(rhai::debugger::DebuggerCommand::StepInto)
+            },
+        );
         let deadline = self.clone();
         engine.on_progress(move |operations| {
             if operations % 512 != 0 {
                 return None;
             }
-            match deadline.0.get() {
+            match deadline.end.get() {
                 Some(end) if Instant::now() > end => Some(Dynamic::from("time limit")),
                 _ => None,
             }
@@ -107,10 +153,15 @@ impl Deadline {
     }
 }
 
-/// Loaded modules by file, and the files resolved since the last [`take_touched`].
+struct CachedModule {
+    module: SharedModule,
+    dependencies: Vec<PathBuf>,
+}
+
+/// Loaded modules by file, and the files resolved since the last [`ModuleCache::take_touched`].
 #[derive(Clone, Default)]
 pub struct ModuleCache {
-    modules: Rc<RefCell<HashMap<PathBuf, SharedModule>>>,
+    modules: Rc<RefCell<HashMap<PathBuf, CachedModule>>>,
     touched: Rc<RefCell<Vec<PathBuf>>>,
 }
 
@@ -120,7 +171,9 @@ impl ModuleCache {
     }
 
     pub fn forget(&self, file: &PathBuf) {
-        self.modules.borrow_mut().remove(file);
+        self.modules
+            .borrow_mut()
+            .retain(|path, entry| path != file && !entry.dependencies.contains(file));
     }
 
     pub fn clear(&self) {
@@ -149,15 +202,38 @@ impl ModuleResolver for ScriptsResolver {
             format!("{path}.rhai")
         };
         let forbidden = |reason: String| {
-            Box::new(EvalAltResult::ErrorModuleNotFound(
-                format!("{path} ({reason}; imports are limited to the project's scripts folder)"),
+            Box::new(EvalAltResult::ErrorRuntime(
+                format!("{path} ({reason}; imports are limited to the project's scripts folder)")
+                    .into(),
                 pos,
             ))
         };
-        let file = resolve_inside(&self.root.scripts_dir(), &relative).map_err(forbidden)?;
+        let scripts = self.root.scripts_dir();
+        let file = resolve_inside(&scripts, &relative).map_err(forbidden)?;
+        if !self
+            .root
+            .get()
+            .canonicalize()
+            .is_ok_and(|base| file.starts_with(base))
+        {
+            return Err(forbidden("outside the project".into()));
+        }
+        // Each nested module evaluation starts a fresh Rhai operation counter.
+        // Bound the entire chain, including circular imports, before descending.
+        let count = self.cache.touched.borrow().len();
+        if count >= engine.max_modules() {
+            return Err(Box::new(EvalAltResult::ErrorTooManyModules(pos)));
+        }
         self.cache.touched.borrow_mut().push(file.clone());
-        if let Some(module) = self.cache.modules.borrow().get(&file) {
-            return Ok(module.clone());
+        if let Some(entry) = self.cache.modules.borrow().get(&file) {
+            if count + 1 + entry.dependencies.len() > engine.max_modules() {
+                return Err(Box::new(EvalAltResult::ErrorTooManyModules(pos)));
+            }
+            self.cache
+                .touched
+                .borrow_mut()
+                .extend_from_slice(&entry.dependencies);
+            return Ok(entry.module.clone());
         }
         let label = format!("{}/{}", super::SCRIPTS_DIR, relative.replace('\\', "/"));
         let in_module = |error: Box<EvalAltResult>| {
@@ -171,7 +247,14 @@ impl ModuleResolver for ScriptsResolver {
         let module: SharedModule = Module::eval_ast_as_new(Scope::new(), &ast, engine)
             .map_err(in_module)?
             .into();
-        self.cache.modules.borrow_mut().insert(file, module.clone());
+        let dependencies = self.cache.touched.borrow()[count + 1..].to_vec();
+        self.cache.modules.borrow_mut().insert(
+            file,
+            CachedModule {
+                module: module.clone(),
+                dependencies,
+            },
+        );
         Ok(module)
     }
 }

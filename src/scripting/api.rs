@@ -135,7 +135,11 @@ pub fn to_json(value: &Dynamic) -> Result<Value, String> {
     }
     if value.is_array() {
         let items = value.clone().into_array().unwrap_or_default();
-        return items.iter().map(to_json).collect::<Result<_, _>>().map(Value::Array);
+        return items
+            .iter()
+            .map(to_json)
+            .collect::<Result<_, _>>()
+            .map(Value::Array);
     }
     if let Some(map) = value.clone().try_cast::<Map>() {
         return map
@@ -208,7 +212,9 @@ pub fn declare(engine: &mut Engine) {
     engine.register_fn("vec3", |x: Dynamic, y: Dynamic, z: Dynamic| -> Res<Vec3> {
         Ok(vec3_from(&[x, y, z])?)
     });
-    engine.register_fn("vec3", |items: Array| -> Res<Vec3> { Ok(vec3_from(&items)?) });
+    engine.register_fn("vec3", |items: Array| -> Res<Vec3> {
+        Ok(vec3_from(&items)?)
+    });
     for (name, get, set) in [
         (
             "x",
@@ -509,7 +515,9 @@ pub fn register(engine: &mut Engine, host: &SharedHost) {
         })
     });
     let h = host.clone();
-    engine.register_fn("scroll", move || with(&h, |h| Ok(FLOAT::from(h.input.scroll))));
+    engine.register_fn("scroll", move || {
+        with(&h, |h| Ok(FLOAT::from(h.input.scroll)))
+    });
 
     // Events.
     let h = host.clone();
@@ -539,26 +547,22 @@ pub fn register(engine: &mut Engine, host: &SharedHost) {
     });
 
     // Requests to physics, audio and animation.
-    let request = |h: &SharedHost, make: Box<dyn Fn(&Host) -> Result<Request, String>>| {
+    fn request(h: &SharedHost, make: impl FnOnce(&Host) -> Result<Request, String>) -> Res<()> {
         with(h, |host| {
             let request = make(host)?;
             host.requests.push(request);
             Ok(())
         })
-    };
+    }
     let h = host.clone();
     engine.register_fn("request", move |name: &str, data: Dynamic| {
-        let name = name.to_owned();
-        request(
-            &h,
-            Box::new(move |host| {
-                Ok(Request::Custom {
-                    name: name.clone(),
-                    entity: Some(host.entity),
-                    data: to_json(&data)?,
-                })
-            }),
-        )
+        request(&h, move |host| {
+            Ok(Request::Custom {
+                name: name.into(),
+                entity: Some(host.entity),
+                data: to_json(&data)?,
+            })
+        })
     });
     type VectorRequest = fn(u32, Vec3) -> Request;
     let vector_requests: [(&str, VectorRequest); 3] = [
@@ -578,91 +582,70 @@ pub fn register(engine: &mut Engine, host: &SharedHost) {
     for (name, make) in vector_requests {
         let h = host.clone();
         engine.register_fn(name, move |value: Vec3| {
-            request(
-                &h,
-                Box::new(move |host| Ok(make(host.entity, finite(value)?))),
-            )
+            request(&h, move |host| Ok(make(host.entity, finite(value)?)))
         });
         let h = host.clone();
         engine.register_fn(name, move |id: INT, value: Vec3| {
-            request(
-                &h,
-                Box::new(move |host| Ok(make(host.id(Some(id))?, finite(value)?))),
-            )
+            request(&h, move |host| Ok(make(host.id(Some(id))?, finite(value)?)))
         });
     }
     let h = host.clone();
     engine.register_fn("play_sound", move |clip: ImmutableString| {
-        request(
-            &h,
-            Box::new(move |host| {
-                Ok(Request::PlaySound {
-                    entity: Some(host.entity),
-                    clip: clip.to_string(),
-                    volume: 1.0,
-                })
-            }),
-        )
+        request(&h, move |host| {
+            Ok(Request::PlaySound {
+                entity: Some(host.entity),
+                clip: clip.to_string(),
+                volume: 1.0,
+            })
+        })
     });
     let h = host.clone();
     engine.register_fn(
         "play_sound",
         move |clip: ImmutableString, volume: Dynamic| {
-            request(
-                &h,
-                Box::new(move |host| {
-                    Ok(Request::PlaySound {
-                        entity: Some(host.entity),
-                        clip: clip.to_string(),
-                        volume: number(&volume)? as f32,
-                    })
-                }),
-            )
+            request(&h, move |host| {
+                Ok(Request::PlaySound {
+                    entity: Some(host.entity),
+                    clip: clip.to_string(),
+                    volume: number(&volume)? as f32,
+                })
+            })
         },
     );
     let h = host.clone();
     engine.register_fn("play_animation", move |clip: ImmutableString| {
-        request(
-            &h,
-            Box::new(move |host| {
-                Ok(Request::PlayAnimation {
-                    entity: host.entity,
-                    clip: clip.to_string(),
-                    blend_seconds: 0.2,
-                })
-            }),
-        )
+        request(&h, move |host| {
+            Ok(Request::PlayAnimation {
+                entity: host.entity,
+                clip: clip.to_string(),
+                blend_seconds: 0.2,
+            })
+        })
     });
     let h = host.clone();
     engine.register_fn(
         "play_animation",
         move |clip: ImmutableString, blend: Dynamic| {
-            request(
-                &h,
-                Box::new(move |host| {
-                    Ok(Request::PlayAnimation {
-                        entity: host.entity,
-                        clip: clip.to_string(),
-                        blend_seconds: number(&blend)? as f32,
-                    })
-                }),
-            )
+            request(&h, move |host| {
+                Ok(Request::PlayAnimation {
+                    entity: host.entity,
+                    clip: clip.to_string(),
+                    blend_seconds: number(&blend)? as f32,
+                })
+            })
         },
     );
     let h = host.clone();
     engine.register_fn(
         "set_animation_parameter",
         move |name: ImmutableString, value: Dynamic| {
-            request(
-                &h,
-                Box::new(move |host| {
-                    Ok(Request::SetAnimationParameter {
-                        entity: host.entity,
-                        name: name.to_string(),
-                        value: number(&value)? as f32,
-                    })
-                }),
-            )
+            request(&h, move |host| {
+                Ok(Request::SetAnimationParameter {
+                    entity: host.entity,
+                    name: name.to_string(),
+                    value: number(&value)? as f32,
+                })
+            })
         },
     );
 }

@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use rhai::{AST, CallFnOptions, Dynamic, Engine, FLOAT, FuncArgs, Map, Scope};
+use rhai::{AST, Dynamic, Engine, FLOAT, FnPtr, FuncArgs, Map, Module, Scope};
 use serde_json::Value;
 
 use super::{
@@ -55,7 +55,7 @@ impl System for FrameStart {
 pub fn systems(root: &ScriptRoot) -> (FrameStart, ScriptSystem) {
     let mark = Rc::new(Cell::new(0));
     (
-        FrameStart(Rc::clone(&mark)),
+        FrameStart::new(Rc::clone(&mark)),
         ScriptSystem::new(root.clone(), mark, Limits::default()),
     )
 }
@@ -96,7 +96,6 @@ struct Instance {
     files: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
     ast: Option<AST>,
     hooks: Hooks,
-    scope: Scope<'static>,
     /// `this` in every hook; survives hot reloads.
     state: Dynamic,
     started: bool,
@@ -161,12 +160,7 @@ impl ScriptSystem {
     /// Move the frame's scene into the host so script functions can reach it.
     fn enter(&self, frame: &mut Frame<'_>) {
         let scene = std::mem::replace(frame.scene, Scene::empty());
-        *self.host.borrow_mut() = Some(Host::new(
-            scene,
-            frame.input.clone(),
-            frame.dt,
-            frame.time,
-        ));
+        *self.host.borrow_mut() = Some(Host::new(scene, frame.input.clone(), frame.dt, frame.time));
     }
 
     fn leave(&self, frame: &mut Frame<'_>) {
@@ -220,14 +214,16 @@ impl ScriptSystem {
             let instance = match old.iter().position(|i| i.entity == entity) {
                 Some(index) => {
                     let mut instance = old.swap_remove(index);
+                    if instance.config.params != config.params {
+                        apply_params(&mut instance.state, &instance.config.params, &config.params);
+                    }
                     if instance.config.path != config.path
                         || instance.config.source != config.source
                     {
                         instance.config = config;
                         instance.label = label(&instance.config, &name);
                         self.reload(&mut instance);
-                    } else if instance.config.params != config.params {
-                        apply_params(&mut instance.state, &instance.config.params, &config.params);
+                    } else {
                         instance.config = config;
                     }
                     instance
@@ -240,12 +236,15 @@ impl ScriptSystem {
                         files: Vec::new(),
                         ast: None,
                         hooks: Hooks::default(),
-                        scope: Scope::new(),
                         state: Dynamic::from_map(Map::new()),
                         started: false,
                         failed: false,
                     };
-                    apply_params(&mut instance.state, &Default::default(), &instance.config.params);
+                    apply_params(
+                        &mut instance.state,
+                        &Default::default(),
+                        &instance.config.params,
+                    );
                     self.reload(&mut instance);
                     instance
                 }
@@ -268,7 +267,10 @@ impl ScriptSystem {
                 return;
             }
         };
-        instance.files = files.iter().map(|file| (file.clone(), stamp(file))).collect();
+        instance.files = files
+            .iter()
+            .map(|file| (file.clone(), stamp(file)))
+            .collect();
         let mut ast = match self.engine.compile(&source) {
             Ok(ast) => ast,
             Err(error) => {
@@ -277,21 +279,25 @@ impl ScriptSystem {
             }
         };
         ast.set_source(instance.label.as_str());
-        let mut scope = Scope::new();
+        // A module captures the imports and constants evaluated at load time.
         self.set_current(instance);
         self.deadline.arm(self.limits.time);
-        let result = self.engine.run_ast_with_scope(&mut scope, &ast);
+        let result = Module::eval_ast_as_new(Scope::new(), &ast, &self.engine);
         self.deadline.disarm();
         self.track_imports(instance);
-        if let Err(error) = result {
-            let diagnostic = Diagnostic::runtime(&error, &instance.label, &self.limits);
-            self.report(instance, &diagnostic);
-            return;
-        }
+        let module = match result {
+            Ok(module) => module,
+            Err(error) => {
+                let mut diagnostic = Diagnostic::runtime(&error, &instance.label, &self.limits);
+                diagnostic.line = diagnostic.line.or(self.deadline.last_line());
+                self.report(instance, &diagnostic);
+                return;
+            }
+        };
         let reloaded = instance.ast.is_some();
+        let ast = AST::new_from_module(module);
         instance.hooks = Hooks::of(&ast);
         instance.ast = Some(ast);
-        instance.scope = scope;
         instance.failed = false;
         if reloaded && instance.started {
             self.log(format!("{}: reloaded", instance.label));
@@ -324,8 +330,7 @@ impl ScriptSystem {
         }
     }
 
-    fn report(&self, instance: &mut Instance, diagnostic: &Diagnostic) {
-        instance.failed = true;
+    fn report(&self, instance: &Instance, diagnostic: &Diagnostic) {
         let name = self
             .host
             .borrow()
@@ -349,19 +354,17 @@ impl ScriptSystem {
         };
         self.set_current(instance);
         self.deadline.arm(self.limits.time);
-        let options = CallFnOptions::new()
-            .eval_ast(false)
-            .rewind_scope(true)
-            .bind_this_ptr(&mut instance.state);
-        let result =
-            self.engine
-                .call_fn_with_options::<Dynamic>(options, &mut instance.scope, ast, name, args);
+        let result = FnPtr::new(name).and_then(|hook| {
+            hook.call_as_method::<Dynamic>(&self.engine, ast, &mut instance.state, args)
+        });
         self.deadline.disarm();
         self.track_imports(instance);
         match result {
             Ok(_) => true,
             Err(error) => {
-                let diagnostic = Diagnostic::runtime(&error, &instance.label, &self.limits);
+                instance.failed = true;
+                let mut diagnostic = Diagnostic::runtime(&error, &instance.label, &self.limits);
+                diagnostic.line = diagnostic.line.or(self.deadline.last_line());
                 self.report(instance, &diagnostic);
                 false
             }
@@ -455,6 +458,9 @@ fn apply_params(
     let Some(mut map) = state.write_lock::<Map>() else {
         return;
     };
+    for key in before.keys().filter(|key| !after.contains_key(*key)) {
+        map.remove(key.as_str());
+    }
     for (key, value) in after {
         if before.get(key) != Some(value) {
             map.insert(key.as_str().into(), api::to_dynamic(value));
@@ -508,19 +514,17 @@ impl System for ScriptSystem {
     fn stop(&mut self) {
         // The scene is about to be restored, so stop() sees an empty one; its log output is
         // shown when Play next starts.
-        *self.host.borrow_mut() = Some(Host::new(
-            Scene::empty(),
-            Default::default(),
-            0.0,
-            0.0,
-        ));
+        *self.host.borrow_mut() = Some(Host::new(Scene::empty(), Default::default(), 0.0, 0.0));
         let mut instances = std::mem::take(&mut self.instances);
         for instance in &mut instances {
             self.call_stop(instance);
         }
         if let Some(host) = self.host.borrow_mut().take() {
-            self.pending_log
-                .extend(host.log.into_iter().map(|line| format!("[last play] {line}")));
+            self.pending_log.extend(
+                host.log
+                    .into_iter()
+                    .map(|line| format!("[last play] {line}")),
+            );
         }
         self.cache.clear();
     }

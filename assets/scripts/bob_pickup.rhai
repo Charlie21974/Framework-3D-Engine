@@ -2,7 +2,7 @@
 //
 // Parameters (all optional):
 //   height  bob amplitude (default: 0.25)
-//   speed   bob speed in radians per second (default: 2.0)
+//   speed   bob speed in radians per second (default: 4.0)
 //   spin    degrees per second around Y (default: 90)
 
 fn start() {
@@ -15,7 +15,7 @@ fn update(dt) {
     if this.collected {
         return;
     }
-    this.phase += dt * (this.speed ?? 2.0);
+    this.phase += dt * (this.speed ?? 4.0);
     let p = this.base;
     set_position(vec3(p.x, p.y + (this.height ?? 0.25) * sin(this.phase), p.z));
     let r = rotation();
