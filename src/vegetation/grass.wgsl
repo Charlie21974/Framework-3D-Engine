@@ -87,61 +87,26 @@ fn grass_vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
 }
 
 @vertex
-fn compact_vs(@builtin(vertex_index) vertex:u32, @location(0) root_alive:vec4f,
-    @location(1) mask_distance:vec2f, @location(2) seed:u32) -> Plant {
-    return shade_blade(vertex, Blade(root_alive.xyz, root_alive.w, mask_distance.x, mask_distance.y, seed, 0u));
+fn compact_vs(@builtin(vertex_index) vertex: u32, @location(0) p0: vec4f, @location(1) p1: vec4f,
+    @location(2) p2: vec4f, @location(3) side: vec4f) -> Plant {
+    // The compaction pass already resolved placement, wind and the curve for this blade.
+    return emit_blade(vertex, BladeShape(p0, p1, p2, side));
 }
 
-fn shade_blade(vertex:u32, placement:Blade) -> Plant {
+fn shade_blade(vertex: u32, placement: Blade) -> Plant {
     if placement.alive <= 0.02 {return hidden_plant();}
+    return emit_blade(vertex, blade_shape(placement));
+}
+
+fn emit_blade(vertex: u32, shape: BladeShape) -> Plant {
     let segments = max(vertex >> 8u, 1u);
     let local = vertex & 255u;
-    let root = placement.root;
-    let root_xz = root.xz;
-    let mask = placement.mask;
-    let alive = placement.alive;
-    let eye_distance = placement.eye_distance;
-    let near = veg.grass_lod.y;
-    var random = Random(placement.seed);
-    let size_random = next_unit(&random);
-    let height = mix(veg.grass_shape.x, veg.grass_shape.y, size_random * size_random)
-        * mix(0.55, 1.0, mask) * mix(0.35, 1.0, alive);
-    let width = veg.grass_shape.z * mix(0.7, 1.3, next_unit(&random)) * widen(eye_distance, near)
-        * mix(0.4, 1.0, alive);
-    let angle = next_unit(&random) * TAU;
-    let facing = vec2<f32>(cos(angle), sin(angle));
-    let variation = next_unit(&random);
-    let phase = next_unit(&random);
-
-    // Wind: steady bend that grows with gusts, plus a traveling sway and flutter.
-    let time = veg.wind_ext.y;
-    let air = wind_sample(root_xz, time, veg.wind, veg.wind_ext);
-    let speed = length(air.velocity);
-    let downwind = air.velocity / max(speed, 0.0001);
-    let stiffness = veg.grass_shape.w * mix(0.8, 1.25, variation);
-    let calm = min(speed / 3.0, 1.0);
-    let steady = (1.0 - exp(-speed * 0.11 / stiffness)) * (0.5 + 0.5 * air.gust);
-    let sway = sin(time * (2.1 + 1.3 * phase) + phase * TAU + dot(root_xz, downwind) * 0.8)
-        * (0.08 + 0.22 * air.gust) * calm / stiffness;
-    var bend = downwind * (0.8 * steady + sway)
-        + vec2<f32>(-downwind.y, downwind.x) * air.flutter * 0.1 * calm;
-    bend += facing * veg.grass_lod.w * (0.25 + 0.75 * phase);
-    bend += field_offset(root_xz) * 1.25;
-    let lateral_fraction = length(bend);
-    if lateral_fraction > 0.97 {
-        bend *= 0.97 / lateral_fraction;
-    }
-
-    // Quadratic Bezier with preserved length (Jahrmann and Wimmer 2017).
-    let p0 = root;
-    var p2 = root + vec3<f32>(bend.x * height, height * sqrt(max(1.0 - dot(bend, bend), 0.0)), bend.y * height);
-    let lateral = length(p2.xz - p0.xz) / height;
-    var p1 = p0 + vec3<f32>(0.0, height * max(1.0 - lateral, 0.05 * max(lateral, 1.0)), 0.0);
-    let chord = distance(p0, p2);
-    let polygon = distance(p0, p1) + distance(p1, p2);
-    let ratio = height / max((2.0 * chord + polygon) / 3.0, 0.0001);
-    p1 = p0 + (p1 - p0) * ratio;
-    p2 = p1 + (p2 - p1) * ratio;
+    let p0 = shape.p0.xyz;
+    let p1 = shape.p1.xyz;
+    let p2 = shape.p2.xyz;
+    let width = shape.p0.w;
+    let variation = shape.p1.w;
+    let dryness = shape.p2.w;
 
     let pair = local / 2u;
     let side_sign = f32(local & 1u) * 2.0 - 1.0;
@@ -149,7 +114,7 @@ fn shade_blade(vertex:u32, placement:Blade) -> Plant {
     let center = bezier(p0, p1, p2, t);
     let tangent = normalize(bezier_tangent(p0, p1, p2, t) + vec3<f32>(0.0, 1.0e-4, 0.0));
     // Turn blades partly toward the eye so thin grass keeps its coverage when seen edge-on.
-    let blade_side = vec3<f32>(-facing.y, 0.0, facing.x);
+    let blade_side = vec3<f32>(shape.side.x, 0.0, shape.side.y);
     let to_eye = frame.eye.xyz - center;
     let eye_side = normalize(vec3<f32>(-to_eye.z, 0.0, to_eye.x) + vec3<f32>(1.0e-4, 0.0, 0.0));
     let side = normalize(mix(blade_side, eye_side * sign(dot(eye_side, blade_side) + 1.0e-4), 0.4));
@@ -157,8 +122,6 @@ fn shade_blade(vertex:u32, placement:Blade) -> Plant {
     let world = center + side * half_width * side_sign;
     let normal = normalize(cross(side, tangent) + side * side_sign * 0.35);
 
-    let dry_patch = smoothstep(0.55, 0.78, value_noise(root_xz / 7.0, 0x6d2b79f5u));
-    let dryness = clamp((dry_patch + max(phase - 0.85, 0.0) * 3.0) * veg.grass_base.w, 0.0, 1.0);
     var color = mix(veg.grass_base.rgb, veg.grass_tip.rgb, pow(t, 0.8)) * mix(0.75, 1.2, variation);
     color = mix(color, veg.grass_dry.rgb * mix(0.55, 1.0, t), dryness);
     let occlusion = mix(0.22, 1.0, pow(t, 0.7));

@@ -27,6 +27,8 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const FIELD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const TERRAIN_WGSL: &str = include_str!("terrain.wgsl");
 const COMMON_WGSL: &str = include_str!("common.wgsl");
+/// Size of BladeShape in common.wgsl: one compacted grass blade.
+const BLADE_BYTES: u64 = 64;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -262,7 +264,7 @@ impl Blades {
         for d in grass.clone() {
             let count = d.instances.len() as u32;
             total += u64::from(count);
-            if total * 32 > u64::from(device.limits().max_storage_buffer_binding_size) {
+            if total * BLADE_BYTES > u64::from(device.limits().max_storage_buffer_binding_size) {
                 return;
             }
             self.ranges[(d.vertices.start >> 8) as usize - 1].1 += count;
@@ -299,7 +301,7 @@ impl Blades {
         if self
             .buffers
             .as_ref()
-            .is_none_or(|b| b.input.size() < bytes || b.output.size() < total * 32)
+            .is_none_or(|b| b.input.size() < bytes || b.output.size() < total * BLADE_BYTES)
         {
             let make = |size, usage| {
                 device.create_buffer(&wgpu::BufferDescriptor {
@@ -311,7 +313,7 @@ impl Blades {
             };
             let input = make(bytes.next_power_of_two(), U::COPY_DST | U::STORAGE);
             let output = make(
-                (total * 32)
+                (total * BLADE_BYTES)
                     .next_power_of_two()
                     .min(u64::from(device.limits().max_storage_buffer_binding_size)),
                 U::VERTEX | U::STORAGE,
@@ -921,7 +923,10 @@ impl VegetationRenderer {
             let buffers = b.buffers.as_ref().unwrap();
             for (i, &(offset, count)) in b.ranges.iter().enumerate() {
                 if count != 0 {
-                    pass.set_vertex_buffer(0, buffers.output.slice(u64::from(offset) * 32..));
+                    pass.set_vertex_buffer(
+                        0,
+                        buffers.output.slice(u64::from(offset) * BLADE_BYTES..),
+                    );
                     pass.draw_indirect(&buffers.args, i as u64 * 16);
                 }
             }
@@ -1078,9 +1083,9 @@ fn plant_pipeline(
     samples: u32,
 ) -> wgpu::RenderPipeline {
     let blade = [wgpu::VertexBufferLayout {
-        array_stride: 32,
+        array_stride: BLADE_BYTES,
         step_mode: wgpu::VertexStepMode::Instance,
-        attributes: &wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x2,2=>Uint32],
+        attributes: &wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4],
     }];
     let shadow = vertex == "shadow_vs";
     let mesh = shadow || vertex == "model_vs";
