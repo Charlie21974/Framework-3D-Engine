@@ -28,7 +28,7 @@ pub struct ComponentInfo {
 
 /// Component types grouped by the subsystem that owns them. A subsystem exports a
 /// `pub const COMPONENTS: &[ComponentInfo]` from its own module and adds one line here.
-static GROUPS: &[&[ComponentInfo]] = &[crate::behaviours::COMPONENTS];
+static GROUPS: &[&[ComponentInfo]] = &[crate::behaviours::COMPONENTS, crate::audio::COMPONENTS];
 
 /// Every component type the engine knows.
 pub fn registry() -> impl Iterator<Item = &'static ComponentInfo> {

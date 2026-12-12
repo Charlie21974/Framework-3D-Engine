@@ -1,5 +1,6 @@
 mod asset_browser;
 mod assets;
+mod audio;
 mod behaviours;
 mod camera;
 mod components;
@@ -82,6 +83,7 @@ struct FrameworkEngine {
     /// The editor camera from before Play, restored on Stop.
     play_camera: Option<Camera>,
     last_tick: Option<Instant>,
+    audio: audio::AudioMixer,
 }
 
 impl FrameworkEngine {
@@ -101,6 +103,7 @@ impl FrameworkEngine {
         };
         let camera = Camera::default();
         let mut renderer = Renderer::new(state, &geometry);
+        let audio = audio::AudioMixer::with_default_device();
         let viewport = renderer.render(View {
             size: [1, 1],
             native_size: [1, 1],
@@ -135,10 +138,11 @@ impl FrameworkEngine {
             captured_frames: 0,
             history: History::default(),
             baseline: Scene::empty(),
-            runtime: builtin_runtime(),
+            runtime: builtin_runtime(&audio),
             input: Input::default(),
             play_camera: None,
             last_tick: None,
+            audio,
         };
         app.baseline = app.scene.clone();
         let default_scene = !launch.benchmark
@@ -201,6 +205,10 @@ impl FrameworkEngine {
             }
             (PlayCommand::Play, runtime::PlayState::Paused) | (PlayCommand::Pause, _) => {
                 self.runtime.toggle_pause();
+                self.audio
+                    .engine()
+                    .borrow_mut()
+                    .set_paused(self.runtime.state() == runtime::PlayState::Paused);
                 self.last_tick = None;
             }
             (PlayCommand::Stop, _) => self.stop_play(),
@@ -761,6 +769,14 @@ impl eframe::App for FrameworkEngine {
                 has_environment: self.asset_pack.is_some(),
             },
         );
+        egui::Window::new("Audio")
+            .default_open(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                audio::mixer_ui(ui, &mut self.audio);
+                ui.separator();
+                audio::clip_preview_ui(ui, &mut self.audio);
+            });
         if let Some(command) = viewport.play {
             self.play_command(command);
         }
@@ -881,9 +897,11 @@ impl eframe::App for FrameworkEngine {
 }
 
 /// The play-mode runtime with every gameplay system, in update order.
-fn builtin_runtime() -> Runtime {
+fn builtin_runtime(audio: &audio::AudioMixer) -> Runtime {
     let mut runtime = Runtime::default();
     runtime.register(Box::new(behaviours::Behaviours));
+    // Last, so it sees the PlaySound requests other systems made this frame.
+    runtime.register(Box::new(audio::AudioSystem::new(audio.engine())));
     runtime
 }
 
