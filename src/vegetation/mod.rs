@@ -681,6 +681,11 @@ pub fn scene_vegetation_ui(ui: &mut Ui, scene: &mut Scene) -> bool {
                 });
             }
             let mut remove = None;
+            let plants = if vegetation.scatter.is_empty() {
+                Vec::new()
+            } else {
+                plant_model_ids()
+            };
             for (index, layer) in vegetation.scatter.iter_mut().enumerate() {
                 ui.push_id(("scatter", index), |ui| {
                     ui.separator();
@@ -694,7 +699,7 @@ pub fn scene_vegetation_ui(ui: &mut Ui, scene: &mut Scene) -> bool {
                     tool::slider(ui, "Min scale", &mut layer.scale[0], 0.2..=3.0, "");
                     tool::slider(ui, "Max scale", &mut layer.scale[1], 0.2..=3.0, "");
                     layer.scale[1] = layer.scale[1].max(layer.scale[0]);
-                    color_row(ui, "Color", &mut layer.color);
+                    plants_ui(ui, layer, &plants);
                 });
             }
             if let Some(index) = remove {
@@ -767,6 +772,137 @@ fn placement_ui(ui: &mut Ui, placement: &mut Placement, channels: &[String], max
     }
 }
 
+/// Most plant models one layer may list (matches `Vegetation::validate`).
+const MAX_LAYER_MODELS: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PlantMode {
+    Default,
+    Custom,
+    Procedural,
+}
+
+impl PlantMode {
+    fn of(models: &Option<Vec<String>>) -> Self {
+        match models {
+            None => Self::Default,
+            Some(ids) if ids.is_empty() => Self::Procedural,
+            Some(_) => Self::Custom,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default models",
+            Self::Custom => "Custom models",
+            Self::Procedural => "Procedural shapes",
+        }
+    }
+}
+
+/// Custom seeds its list from the kind's default models.
+fn set_plant_mode(layer: &mut ScatterLayer, mode: PlantMode) {
+    layer.models = match mode {
+        PlantMode::Default => None,
+        PlantMode::Custom => Some(
+            default_models(layer.kind)
+                .iter()
+                .map(|id| (*id).to_owned())
+                .collect(),
+        ),
+        PlantMode::Procedural => Some(Vec::new()),
+    };
+}
+
+/// The plant source for one scatter layer: mode, model list and Tint or Color. A custom list
+/// always keeps at least one model; clearing it means choosing another mode explicitly.
+fn plants_ui(ui: &mut Ui, layer: &mut ScatterLayer, available: &[&'static str]) {
+    let mode = PlantMode::of(&layer.models);
+    let mut chosen = mode;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Plants").size(12.0).weak());
+        egui::ComboBox::from_id_salt("plant_mode")
+            .selected_text(mode.label())
+            .show_ui(ui, |ui| {
+                for option in [PlantMode::Default, PlantMode::Custom, PlantMode::Procedural] {
+                    ui.selectable_value(&mut chosen, option, option.label());
+                }
+            });
+    });
+    if chosen != mode {
+        set_plant_mode(layer, chosen);
+    }
+    match PlantMode::of(&layer.models) {
+        PlantMode::Default => {
+            ui.label(
+                RichText::new(default_models(layer.kind).join(", "))
+                    .size(11.0)
+                    .weak(),
+            );
+        }
+        PlantMode::Custom => {
+            if let Some(ids) = &mut layer.models {
+                let mut remove = None;
+                let single = ids.len() == 1;
+                ui.horizontal_wrapped(|ui| {
+                    for (index, id) in ids.iter().enumerate() {
+                        ui.label(RichText::new(id).size(12.0));
+                        let button = ui.add_enabled(!single, egui::Button::new("x").small());
+                        if button.clicked() {
+                            remove = Some(index);
+                        }
+                        button
+                            .on_hover_text("Remove this model")
+                            .on_disabled_hover_text(
+                                "A custom list keeps one model; pick Default models or Procedural shapes instead",
+                            );
+                    }
+                });
+                if let Some(index) = remove {
+                    ids.remove(index);
+                }
+                let full = ids.len() >= MAX_LAYER_MODELS;
+                let mut add = None;
+                ui.add_enabled_ui(!full, |ui| {
+                    egui::ComboBox::from_id_salt("add_plant")
+                        .selected_text("Add plant")
+                        .show_ui(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(240.0)
+                                .show(ui, |ui| {
+                                    for id in
+                                        available.iter().filter(|id| !ids.iter().any(|c| c == *id))
+                                    {
+                                        if ui.selectable_label(false, *id).clicked() {
+                                            add = Some((*id).to_owned());
+                                        }
+                                    }
+                                });
+                        })
+                        .response
+                        .on_disabled_hover_text("Up to 8 models per layer");
+                });
+                if let Some(id) = add {
+                    ids.push(id);
+                }
+            }
+        }
+        PlantMode::Procedural => {}
+    }
+    if available.is_empty() {
+        ui.label(
+            RichText::new("Install the asset library for plant models (see docs/asset-library.md)")
+                .size(11.0)
+                .weak(),
+        );
+    }
+    if PlantMode::of(&layer.models) == PlantMode::Procedural {
+        color_row(ui, "Color", &mut layer.color);
+    } else {
+        color_row(ui, "Tint", &mut layer.tint);
+    }
+}
+
 fn color_row(ui: &mut Ui, label: &str, color: &mut [f32; 3]) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(12.0).weak());
@@ -802,6 +938,76 @@ mod tests {
         assert!(veg.validate(0).is_ok());
         veg.scatter[0].tint[1] = f32::NAN;
         assert!(veg.validate(0).is_err());
+    }
+
+    fn terrain_scene(layers: &[ScatterKind]) -> Scene {
+        let field =
+            crate::terrain::Heightfield::from_fn([65, 33], Vec2::splat(16.0), Vec2::ZERO, |_| 0.0);
+        let mut terrain = Terrain::new(field, 16, 4, 9);
+        terrain.vegetation.scatter = layers
+            .iter()
+            .map(|kind| ScatterLayer::new(kind.label(), *kind))
+            .collect();
+        let mut scene = Scene::empty();
+        scene.terrain = Some(std::sync::Arc::new(terrain));
+        scene
+    }
+
+    fn run_panel(context: &egui::Context, scene: &mut Scene) -> bool {
+        let mut changed = false;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let _ = context.run(input, |context| {
+            egui::CentralPanel::default().show(context, |ui| {
+                changed = scene_vegetation_ui(ui, scene);
+            });
+        });
+        changed
+    }
+
+    #[test]
+    fn plant_picker_is_idle_and_modes_validate() {
+        let context = egui::Context::default();
+        let mut scene = terrain_scene(&ScatterKind::ALL);
+        for _ in 0..3 {
+            assert!(!run_panel(&context, &mut scene));
+        }
+        for kind in ScatterKind::ALL {
+            let mut layer = ScatterLayer::new("x", kind);
+            assert_eq!(PlantMode::of(&layer.models), PlantMode::Default);
+            set_plant_mode(&mut layer, PlantMode::Custom);
+            let defaults: Vec<String> =
+                default_models(kind).iter().map(|s| s.to_string()).collect();
+            assert_eq!(layer.models, Some(defaults));
+            assert_eq!(PlantMode::of(&layer.models), PlantMode::Custom);
+            set_plant_mode(&mut layer, PlantMode::Procedural);
+            assert_eq!(layer.models, Some(vec![]));
+            set_plant_mode(&mut layer, PlantMode::Default);
+            assert_eq!(layer.models, None);
+            for mode in [PlantMode::Custom, PlantMode::Procedural, PlantMode::Default] {
+                set_plant_mode(&mut layer, mode);
+                let veg = Vegetation {
+                    grass: None,
+                    scatter: vec![layer.clone()],
+                };
+                assert!(veg.validate(0).is_ok());
+            }
+        }
+        // Every mode draws without changing the scene.
+        let mut scene = terrain_scene(&ScatterKind::ALL);
+        {
+            let terrain = std::sync::Arc::make_mut(scene.terrain.as_mut().unwrap());
+            set_plant_mode(&mut terrain.vegetation.scatter[1], PlantMode::Custom);
+            set_plant_mode(&mut terrain.vegetation.scatter[2], PlantMode::Procedural);
+        }
+        for _ in 0..3 {
+            assert!(!run_panel(&context, &mut scene));
+        }
     }
 
     #[test]
