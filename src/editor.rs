@@ -882,6 +882,7 @@ fn inspector(
             let before = scene.atmosphere;
             inspect_atmosphere(ui, &mut scene.atmosphere, has_environment);
             edited |= before != scene.atmosphere;
+            edited |= crate::post::post_ui(ui, &mut scene.post);
         });
     edited.then(|| {
         (

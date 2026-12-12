@@ -153,6 +153,8 @@ fn validate(scene: &Scene, assets: &[Asset]) -> Result<()> {
         .into_iter()
         .all(f32::is_finite)
         || sun.intensity < 0.0
+        || !sun.color.is_finite()
+        || sun.color.min_element() < 0.0
     {
         return Err(invalid("Invalid directional light settings"));
     }
@@ -320,6 +322,9 @@ mod tests {
 
         scene.name = "Pinewatch at dusk".into();
         scene.sun.intensity = 0.7;
+        scene.sun.color = glam::Vec3::new(1.0, 0.7, 0.4);
+        scene.post.compensation = -1.0;
+        scene.post.tonemapper = crate::post::Tonemapper::Agx;
         scene.atmosphere.fog_density = 0.049;
         scene.atmosphere.environment_rotation = 45.0;
         scene.entities[0].name = "Edited island".into();
@@ -330,6 +335,8 @@ mod tests {
         assert_eq!(loaded.entities.len(), scene.entities.len());
         assert_eq!(loaded.name, scene.name);
         assert_eq!(loaded.sun.intensity, 0.7);
+        assert_eq!(loaded.sun.color, scene.sun.color);
+        assert_eq!(loaded.post, scene.post);
         assert!(loaded.atmosphere == scene.atmosphere);
         assert_eq!(loaded.entities[0].name, "Edited island");
         assert_eq!(fs::read_dir(directory.path())?.count(), 1);
@@ -635,13 +642,15 @@ mod tests {
             "scene": Scene::empty(),
             "assets": [],
         });
-        document["scene"]
-            .as_object_mut()
-            .unwrap()
-            .remove("atmosphere");
+        let legacy = document["scene"].as_object_mut().unwrap();
+        legacy.remove("atmosphere");
+        legacy.remove("post");
+        legacy["sun"].as_object_mut().unwrap().remove("color");
         fs::write(&path, serde_json::to_vec(&document)?)?;
         let (scene, _) = load(&path)?;
         assert!(scene.atmosphere == Atmosphere::default());
+        assert_eq!(scene.sun.color, glam::Vec3::ONE);
+        assert_eq!(scene.post, crate::post::PostSettings::default());
         Ok(())
     }
 

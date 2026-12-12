@@ -1,4 +1,5 @@
 mod ai;
+mod ao;
 mod assets;
 mod audio;
 mod behaviours;
@@ -16,6 +17,8 @@ mod launch;
 mod library;
 mod performance;
 mod physics;
+mod post;
+mod postfx;
 mod project;
 mod quality;
 mod render;
@@ -1215,6 +1218,7 @@ impl eframe::App for FrameworkEngine {
                     self.renderer.adapter_name(),
                     self.renderer.stats(),
                     self.renderer.gpu_sample(),
+                    self.renderer.gpu_passes(),
                 )
             }) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

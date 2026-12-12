@@ -100,14 +100,22 @@ impl Default for Entity {
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Sun {
+    /// Linear RGB multiplier applied before atmospheric attenuation.
+    #[serde(default = "white_sun")]
+    pub color: Vec3,
     pub azimuth: f32,
     pub elevation: f32,
     pub intensity: f32,
 }
 
+fn white_sun() -> Vec3 {
+    Vec3::ONE
+}
+
 impl Default for Sun {
     fn default() -> Self {
         Self {
+            color: Vec3::ONE,
             azimuth: 140.0,
             elevation: 50.0,
             intensity: 3.2,
@@ -145,6 +153,8 @@ pub struct Scene {
     pub atmosphere: Atmosphere,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdri: Option<crate::library::LibrarySource>,
+    #[serde(default)]
+    pub post: crate::post::PostSettings,
 }
 
 impl Scene {
@@ -236,6 +246,7 @@ impl Scene {
             sun: Sun::default(),
             atmosphere: Atmosphere::default(),
             hdri: None,
+            post: Default::default(),
         }
     }
 
