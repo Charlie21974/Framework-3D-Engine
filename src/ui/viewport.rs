@@ -140,7 +140,10 @@ impl Overlay {
             if !scene.is_visible(id) {
                 continue;
             }
-            if let Some(bounds) = entity.mesh.and_then(|kind| self.mesh_bounds(geometry, kind)) {
+            if let Some(bounds) = entity
+                .mesh
+                .and_then(|kind| self.mesh_bounds(geometry, kind))
+            {
                 boxes.push((scene.world_matrix(id), bounds));
             }
         }
@@ -243,10 +246,10 @@ fn paint_grid(painter: &Painter, projector: &Projector, camera: &Camera) {
             let world_axis = offset == 0;
             let major = offset % 10 == 0;
             let (color, width) = match (world_axis, axis) {
-                (true, 0) => (AXIS_Z, 1.4),
-                (true, _) => (AXIS_X, 1.4),
-                (false, _) if major => (base.gamma_multiply(0.20), 1.0),
-                (false, _) => (base.gamma_multiply(0.085), 1.0),
+                (true, 0) => (AXIS_Z, 1.4_f32),
+                (true, _) => (AXIS_X, 1.4_f32),
+                (false, _) if major => (base.gamma_multiply(0.20), 1.0_f32),
+                (false, _) => (base.gamma_multiply(0.085), 1.0_f32),
             };
             // Lines of constant x run along z, and the reverse.
             let along = 2 - axis;
@@ -272,9 +275,13 @@ fn paint_grid(painter: &Painter, projector: &Projector, camera: &Camera) {
 }
 
 fn paint_selection(painter: &Painter, projector: &Projector, shape: Shape3, locked: bool) {
-    let color = if locked { theme::TEXT_MUTED } else { theme::ACCENT };
-    let under = Stroke::new(3.5, Color32::from_black_alpha(120));
-    let over = Stroke::new(1.4, color);
+    let color = if locked {
+        theme::TEXT_MUTED
+    } else {
+        theme::ACCENT
+    };
+    let under = Stroke::new(3.5_f32, Color32::from_black_alpha(120));
+    let over = Stroke::new(1.4_f32, color);
     match shape {
         Shape3::Box(matrix, bounds) => {
             let points = corners(bounds).map(|corner| matrix.transform_point3(corner));
@@ -329,7 +336,11 @@ fn paint_stats(painter: &Painter, rect: Rect, metrics: &Metrics<'_>) {
     let lines = [
         format!("{fps}  ·  {frame}"),
         format!("GPU {gpu}"),
-        format!("{} draws  ·  {} tris", stats.draws, grouped(stats.triangles)),
+        format!(
+            "{} draws  ·  {} tris",
+            stats.draws,
+            grouped(stats.triangles)
+        ),
         format!("{} drawn  ·  {} culled", stats.visible, stats.culled),
         format!("{width} × {height}  ·  {}× MSAA", stats.msaa),
     ];
@@ -339,12 +350,13 @@ fn paint_stats(painter: &Painter, rect: Rect, metrics: &Metrics<'_>) {
         .collect();
     let width = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max) + 16.0;
     let height = galleys.iter().map(|g| g.size().y + 2.0).sum::<f32>() + 10.0;
-    let panel = Align2::RIGHT_TOP.anchor_size(rect.right_top() + vec2(-10.0, 10.0), vec2(width, height));
+    let panel =
+        Align2::RIGHT_TOP.anchor_size(rect.right_top() + vec2(-10.0, 10.0), vec2(width, height));
     painter.rect(
         panel,
         theme::RADIUS,
         theme::CHROME.gamma_multiply(0.88),
-        Stroke::new(1.0, theme::LINE),
+        Stroke::new(1.0_f32, theme::LINE),
         egui::StrokeKind::Inside,
     );
     let mut cursor = panel.min + vec2(8.0, 5.0);
@@ -380,11 +392,19 @@ mod tests {
     fn segments_behind_the_camera_are_clipped_at_the_near_plane() {
         let camera = Camera::look_at(Vec3::new(0.0, 2.0, 10.0), Vec3::ZERO);
         let projector = Projector::new(&camera, rect());
-        let [a, b] = projector.segment(Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let [a, b] = projector
+            .segment(Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0))
+            .unwrap();
         assert!(a.x < 400.0 && b.x > 400.0);
-        assert!(projector.segment(Vec3::new(0.0, 0.0, 20.0), Vec3::new(0.0, 0.0, 30.0)).is_none());
+        assert!(
+            projector
+                .segment(Vec3::new(0.0, 0.0, 20.0), Vec3::new(0.0, 0.0, 30.0))
+                .is_none()
+        );
         // A line from in front of the camera to behind it keeps its visible end.
-        let [front, clipped] = projector.segment(Vec3::ZERO, Vec3::new(0.0, 0.0, 40.0)).unwrap();
+        let [front, clipped] = projector
+            .segment(Vec3::ZERO, Vec3::new(0.0, 0.0, 40.0))
+            .unwrap();
         assert!(front.is_finite() && clipped.is_finite());
         assert!(clipped.y > front.y);
     }
@@ -402,17 +422,29 @@ mod tests {
         let scene = Scene::demo();
         let geometry = Geometry::new();
         let mut overlay = Overlay::default();
-        let core = scene.entities.iter().find(|e| e.name == "Amber core").unwrap();
+        let core = scene
+            .entities
+            .iter()
+            .find(|e| e.name == "Amber core")
+            .unwrap();
         assert!(matches!(
             overlay.selection_shape(&scene, &geometry, core.id),
             Shape3::Box(matrix, _) if matrix == scene.world_matrix(core.id)
         ));
-        let armillary = scene.entities.iter().find(|e| e.name == "Armillary").unwrap();
-        let Shape3::Box(matrix, (lower, upper)) = overlay.selection_shape(&scene, &geometry, armillary.id) else {
+        let armillary = scene
+            .entities
+            .iter()
+            .find(|e| e.name == "Armillary")
+            .unwrap();
+        let Shape3::Box(matrix, (lower, upper)) =
+            overlay.selection_shape(&scene, &geometry, armillary.id)
+        else {
             panic!("a group with meshes has a box");
         };
         assert_eq!(matrix, Mat4::IDENTITY);
-        let center = scene.world_matrix(armillary.id).transform_point3(Vec3::ZERO);
+        let center = scene
+            .world_matrix(armillary.id)
+            .transform_point3(Vec3::ZERO);
         assert!(lower.cmple(center).all() && upper.cmpge(center).all());
 
         let mut empty = Scene::empty();
@@ -421,6 +453,9 @@ mod tests {
             name: "Folder".into(),
             ..Default::default()
         });
-        assert_eq!(overlay.selection_shape(&empty, &geometry, 1), Shape3::Point(Vec3::ZERO));
+        assert_eq!(
+            overlay.selection_shape(&empty, &geometry, 1),
+            Shape3::Point(Vec3::ZERO)
+        );
     }
 }

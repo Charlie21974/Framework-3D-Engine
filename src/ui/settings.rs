@@ -189,7 +189,11 @@ pub fn graphics_ui(ui: &mut Ui, graphics: &mut Settings, metrics: &Metrics<'_>) 
         } else {
             "Driven by editor frame timing"
         };
-        ui.label(RichText::new(source).font(theme::small()).color(theme::TEXT_FAINT));
+        ui.label(
+            RichText::new(source)
+                .font(theme::small())
+                .color(theme::TEXT_FAINT),
+        );
     }
     let stats = metrics.rendering;
     let [width, height] = stats.size;

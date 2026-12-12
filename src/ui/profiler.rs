@@ -108,19 +108,29 @@ impl Profiler {
 fn legend(ui: &mut Ui, color: Color32, label: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(14.0, 10.0), Sense::hover());
     ui.painter()
-        .hline(rect.x_range(), rect.center().y, Stroke::new(2.0, color));
-    ui.label(RichText::new(label).font(theme::small()).color(theme::TEXT_MUTED));
+        .hline(rect.x_range(), rect.center().y, Stroke::new(2.0_f32, color));
+    ui.label(
+        RichText::new(label)
+            .font(theme::small())
+            .color(theme::TEXT_MUTED),
+    );
 }
 
-/// The frame-time scale: at least 20 ms, rounded up to a 5 ms step.
+/// The frame-time scale: the 95th percentile with headroom, at least 10 ms and rounded up
+/// to a 2 ms step. A start-up hitch is clipped at the top instead of flattening the graph.
 fn scale_ms(cpu: &[f32], gpu: &[f32]) -> f32 {
-    let high = cpu
+    let mut all: Vec<f32> = cpu
         .iter()
         .chain(gpu)
         .copied()
         .filter(|ms| ms.is_finite())
-        .fold(20.0_f32, f32::max);
-    (high / 5.0).ceil() * 5.0
+        .collect();
+    all.sort_by(f32::total_cmp);
+    let p95 = all
+        .get(((all.len() as f32 * 0.95) as usize).min(all.len().saturating_sub(1)))
+        .copied()
+        .unwrap_or(0.0);
+    ((p95 * 1.25).max(10.0) / 2.0).ceil() * 2.0
 }
 
 fn graph(ui: &mut Ui, cpu: &[f32], gpu: &[f32], height: f32) {
@@ -133,7 +143,11 @@ fn graph(ui: &mut Ui, cpu: &[f32], gpu: &[f32], height: f32) {
     let y = |ms: f32| plot.bottom() - plot.height() * (ms / high).clamp(0.0, 1.0);
     for (ms, label) in [(1000.0 / 60.0, "60 fps"), (1000.0 / 120.0, "120 fps")] {
         if ms < high {
-            painter.hline(plot.x_range(), y(ms), Stroke::new(1.0, theme::LINE_STRONG));
+            painter.hline(
+                plot.x_range(),
+                y(ms),
+                Stroke::new(1.0_f32, theme::LINE_STRONG),
+            );
             painter.text(
                 pos2(plot.right() - 2.0, y(ms) - 2.0),
                 Align2::RIGHT_BOTTOM,
@@ -163,7 +177,7 @@ fn graph(ui: &mut Ui, cpu: &[f32], gpu: &[f32], height: f32) {
             .enumerate()
             .map(|(index, ms)| pos2(plot.left() + step * (offset + index) as f32, y(*ms)))
             .collect();
-        painter.add(Shape::line(points, Stroke::new(1.5, color)));
+        painter.add(Shape::line(points, Stroke::new(1.5_f32, color)));
     };
     series(gpu, GPU_COLOR);
     series(cpu, theme::ACCENT);
@@ -185,7 +199,11 @@ fn graph(ui: &mut Ui, cpu: &[f32], gpu: &[f32], height: f32) {
                 .and_then(|index| samples.get(index))
                 .copied()
         };
-        painter.vline(pointer.x, plot.y_range(), Stroke::new(1.0, theme::LINE_STRONG));
+        painter.vline(
+            pointer.x,
+            plot.y_range(),
+            Stroke::new(1.0_f32, theme::LINE_STRONG),
+        );
         let mut text = String::new();
         if let Some(ms) = sample(cpu) {
             text.push_str(&format!("CPU {ms:.2} ms"));
@@ -261,7 +279,11 @@ fn workload_table(ui: &mut Ui, metrics: &Metrics<'_>) {
             let [width, height] = stats.size;
             let [native_width, native_height] = stats.native_size;
             row(ui, "Render size", format!("{width} × {height}"));
-            row(ui, "Viewport size", format!("{native_width} × {native_height}"));
+            row(
+                ui,
+                "Viewport size",
+                format!("{native_width} × {native_height}"),
+            );
             let scale = 100.0 * height as f32 / native_height.max(1) as f32;
             row(ui, "Render scale", format!("{scale:.0}%"));
             row(ui, "MSAA", format!("{}×", stats.msaa));
@@ -320,7 +342,10 @@ mod tests {
         profiler.gpu.clear();
         profiler.record(Some(Duration::from_millis(2)));
         assert!(profiler.gpu.is_empty());
-        assert_eq!(scale_ms(&[3.0], &[41.0]), 45.0);
-        assert_eq!(scale_ms(&[], &[]), 20.0);
+        assert_eq!(scale_ms(&[3.0], &[41.0]), 52.0);
+        let mut spiky = vec![4.0; 100];
+        spiky[0] = 100.0;
+        assert_eq!(scale_ms(&spiky, &[]), 10.0);
+        assert_eq!(scale_ms(&[], &[]), 10.0);
     }
 }

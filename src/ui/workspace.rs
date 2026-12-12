@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use eframe::egui;
 use egui_dock::{DockState, NodeIndex, SurfaceIndex};
 use serde::{Deserialize, Serialize};
 
@@ -241,7 +242,7 @@ impl Workspace {
         if name.chars().count() > 40 {
             return Err("Layout names are limited to 40 characters.".into());
         }
-        self.saved.insert(name.to_owned(), self.dock.clone());
+        self.saved.insert(name.to_owned(), portable(&self.dock));
         self.checked = None;
         Ok(())
     }
@@ -322,7 +323,7 @@ impl Workspace {
         self.checked = Some(now);
         let file = LayoutFile {
             version: LAYOUT_VERSION,
-            current: Some(self.dock.clone()),
+            current: Some(portable(&self.dock)),
             saved: self.saved.clone(),
         };
         let text = serde_json::to_string_pretty(&file).ok()?;
@@ -331,8 +332,41 @@ impl Workspace {
         }
         let result = write_atomically(&path, &text);
         self.written = Some(text);
-        result.err().map(|error| format!("Could not save the layout: {error}"))
+        result
+            .err()
+            .map(|error| format!("Could not save the layout: {error}"))
     }
+}
+
+/// A copy that serializes: nodes that were never drawn hold infinite rectangles, which
+/// JSON writes as null and refuses to read back.
+fn portable(dock: &DockState<Panel>) -> DockState<Panel> {
+    use egui_dock::Node;
+    let mut dock = dock.clone();
+    for (_, node) in dock.iter_all_nodes_mut() {
+        match node {
+            Node::Leaf(leaf) => {
+                for rect in [&mut leaf.rect, &mut leaf.viewport] {
+                    if !rect.is_finite() {
+                        *rect = egui::Rect::ZERO;
+                    }
+                }
+                if !leaf.scroll.is_finite() {
+                    leaf.scroll = 0.0;
+                }
+            }
+            Node::Horizontal(split) | Node::Vertical(split) => {
+                if !split.rect.is_finite() {
+                    split.rect = egui::Rect::ZERO;
+                }
+                if !split.fraction.is_finite() {
+                    split.fraction = 0.5;
+                }
+            }
+            Node::Empty => {}
+        }
+    }
+    dock
 }
 
 fn valid(dock: &DockState<Panel>) -> bool {
@@ -423,8 +457,11 @@ mod tests {
         assert!(path.is_file());
 
         let (mut restored, warning) = Workspace::load(path.clone());
-        assert!(warning.is_none());
-        assert_eq!(panels(&restored.dock), panels(&Preset::Scripting.build(&[])));
+        assert!(warning.is_none(), "{warning:?}");
+        assert_eq!(
+            panels(&restored.dock),
+            panels(&Preset::Scripting.build(&[]))
+        );
         assert_eq!(restored.saved_names().collect::<Vec<_>>(), ["Mine"]);
         assert!(restored.load_saved("Mine"));
         assert_eq!(panels(&restored.dock), panels(&Preset::Lighting.build(&[])));

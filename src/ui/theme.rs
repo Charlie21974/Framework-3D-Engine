@@ -26,11 +26,11 @@ pub const TEXT_MUTED: Color32 = Color32::from_rgb(156, 159, 168);
 pub const TEXT_FAINT: Color32 = Color32::from_rgb(108, 111, 120);
 
 /// The one accent: a desaturated steel blue for selection, focus and live values.
-pub const ACCENT: Color32 = Color32::from_rgb(110, 156, 212);
+pub const ACCENT: Color32 = Color32::from_rgb(126, 172, 224);
 
 // Status colors, kept muted so they read as information rather than decoration.
 pub const WARNING: Color32 = Color32::from_rgb(214, 172, 96);
-pub const ERROR: Color32 = Color32::from_rgb(226, 114, 102);
+pub const ERROR: Color32 = Color32::from_rgb(238, 130, 118);
 
 // Type scale, in points.
 pub const SIZE_TITLE: f32 = 13.5;
@@ -70,10 +70,16 @@ pub fn style() -> egui::Style {
         ..Default::default()
     };
     style.text_styles = [
-        (TextStyle::Heading, FontId::new(15.0, FontFamily::Proportional)),
+        (
+            TextStyle::Heading,
+            FontId::new(15.0, FontFamily::Proportional),
+        ),
         (TextStyle::Body, body()),
         (TextStyle::Button, body()),
-        (TextStyle::Small, FontId::new(10.5, FontFamily::Proportional)),
+        (
+            TextStyle::Small,
+            FontId::new(10.5, FontFamily::Proportional),
+        ),
         (TextStyle::Monospace, mono()),
     ]
     .into();
@@ -81,7 +87,7 @@ pub fn style() -> egui::Style {
     let visuals = &mut style.visuals;
     visuals.panel_fill = PANEL;
     visuals.window_fill = PANEL;
-    visuals.window_stroke = Stroke::new(1.0, LINE_STRONG);
+    visuals.window_stroke = Stroke::new(1.0_f32, LINE_STRONG);
     visuals.window_corner_radius = CornerRadius::same(6);
     visuals.menu_corner_radius = CornerRadius::same(5);
     visuals.extreme_bg_color = CHROME;
@@ -96,14 +102,14 @@ pub fn style() -> egui::Style {
     visuals.slider_trailing_fill = true;
     visuals.striped = false;
     visuals.selection.bg_fill = SELECTED;
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
 
     let radius = CornerRadius::same(RADIUS);
     let widgets = &mut visuals.widgets;
     widgets.noninteractive.bg_fill = PANEL;
     widgets.noninteractive.weak_bg_fill = PANEL;
-    widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
-    widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_MUTED);
+    widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
+    widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_MUTED);
     widgets.noninteractive.corner_radius = radius;
     for (state, fill, stroke) in [
         (&mut widgets.inactive, FIELD, LINE),
@@ -113,14 +119,14 @@ pub fn style() -> egui::Style {
     ] {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
-        state.bg_stroke = Stroke::new(1.0, stroke);
+        state.bg_stroke = Stroke::new(1.0_f32, stroke);
         state.corner_radius = radius;
         state.expansion = 0.0;
     }
-    widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-    widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
-    widgets.active.fg_stroke = Stroke::new(1.0, TEXT);
-    widgets.open.fg_stroke = Stroke::new(1.0, TEXT);
+    widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    widgets.active.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT);
 
     let spacing = &mut style.spacing;
     spacing.item_spacing = vec2(SPACE_S, 6.0);
@@ -184,9 +190,9 @@ pub fn dock_style(style: &egui::Style) -> egui_dock::Style {
 
     dock.overlay.selection_color = ACCENT.gamma_multiply(0.35);
     dock.overlay.button_color = FIELD;
-    dock.overlay.button_border_stroke = Stroke::new(1.0, LINE_STRONG);
+    dock.overlay.button_border_stroke = Stroke::new(1.0_f32, LINE_STRONG);
     dock.overlay.hovered_leaf_highlight.color = ACCENT.gamma_multiply(0.08);
-    dock.overlay.hovered_leaf_highlight.stroke = Stroke::new(1.0, ACCENT.gamma_multiply(0.6));
+    dock.overlay.hovered_leaf_highlight.stroke = Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.6));
     dock
 }
 
@@ -216,7 +222,10 @@ mod tests {
     fn text_tokens_meet_contrast_targets_on_every_surface() {
         for surface in [CHROME, PANEL, FIELD, HOVER, SELECTED] {
             assert!(contrast(TEXT, surface) >= 7.0, "body text on {surface:?}");
-            assert!(contrast(TEXT_MUTED, surface) >= 4.5, "muted text on {surface:?}");
+            assert!(
+                contrast(TEXT_MUTED, surface) >= 4.5,
+                "muted text on {surface:?}"
+            );
             assert!(contrast(ACCENT, surface) >= 4.5, "accent on {surface:?}");
             assert!(contrast(ERROR, surface) >= 4.5, "error on {surface:?}");
             assert!(contrast(WARNING, surface) >= 4.5, "warning on {surface:?}");

@@ -3,13 +3,12 @@
 use std::{ops::RangeInclusive, time::Duration};
 
 use eframe::egui::{
-    self, Align, Button, DragValue, Frame, Id, Layout, Margin, Response, RichText, Sense,
-    TextEdit, TextureId, Ui, WidgetText, vec2,
+    self, Align, Button, DragValue, Frame, Id, Layout, Margin, Response, RichText, Sense, TextEdit,
+    TextureId, Ui, WidgetText, vec2,
 };
 use egui_dock::{DockArea, TabViewer};
 
 use crate::{
-    asset_browser::AssetBrowser,
     assets::Asset,
     camera::Camera,
     components,
@@ -24,6 +23,7 @@ use crate::{
     ui::{
         Extension,
         console::{Console, Severity},
+        content::ContentBrowser,
         history::history_ui,
         icons::{self, Icon},
         outliner::Outliner,
@@ -111,7 +111,7 @@ pub struct Tools<'a> {
     pub play_state: PlayState,
     /// Simulated seconds since Play.
     pub play_time: f64,
-    pub browser: Option<&'a mut AssetBrowser>,
+    pub browser: Option<&'a mut ContentBrowser>,
     pub assets: &'a [Asset],
     pub dirty: bool,
     pub importing: bool,
@@ -139,7 +139,11 @@ impl Editor {
     pub fn new(ctx: &egui::Context, options: Options) -> Self {
         theme::apply(ctx);
         let mut console = Console::default();
-        let mut workspace = match options.persist_layout.then(workspace::default_path).flatten() {
+        let mut workspace = match options
+            .persist_layout
+            .then(workspace::default_path)
+            .flatten()
+        {
             Some(path) => {
                 let (workspace, warning) = Workspace::load(path);
                 if let Some(warning) = warning {
@@ -186,8 +190,14 @@ impl Editor {
     ) -> Viewport {
         self.profiler.record(tools.gpu_sample);
         let keys: Vec<&'static str> = tools.extensions.iter().map(|e| e.key).collect();
-        let unregistered = |tab: &Panel| matches!(tab, Panel::Extension(key) if !keys.contains(&key.as_str()));
-        if self.workspace.dock.iter_all_tabs().any(|(_, tab)| unregistered(tab)) {
+        let unregistered =
+            |tab: &Panel| matches!(tab, Panel::Extension(key) if !keys.contains(&key.as_str()));
+        if self
+            .workspace
+            .dock
+            .iter_all_tabs()
+            .any(|(_, tab)| unregistered(tab))
+        {
             self.workspace.dock.retain_tabs(|tab| !unregistered(tab));
         }
 
@@ -214,7 +224,11 @@ impl Editor {
             out: TabOutput::default(),
         };
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::CHROME).inner_margin(Margin::symmetric(4, 2)))
+            .frame(
+                Frame::new()
+                    .fill(theme::CHROME)
+                    .inner_margin(Margin::symmetric(4, 2)),
+            )
             .show(ctx, |ui| {
                 DockArea::new(&mut self.workspace.dock)
                     .id(Id::new("framework3d_dock"))
@@ -257,7 +271,11 @@ impl Editor {
         let mut toolbar = Toolbar::default();
         egui::TopBottomPanel::top("toolbar")
             .exact_height(40.0)
-            .frame(Frame::new().fill(theme::CHROME).inner_margin(Margin::symmetric(10, 0)))
+            .frame(
+                Frame::new()
+                    .fill(theme::CHROME)
+                    .inner_margin(Margin::symmetric(10, 0)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -300,7 +318,8 @@ impl Editor {
                         }
                     });
                     ui.menu_button("Edit", |ui| {
-                        let (command, rename, history) = edit_menu(ui, has_selection, tools.history);
+                        let (command, rename, history) =
+                            edit_menu(ui, has_selection, tools.history);
                         toolbar.command = command;
                         toolbar.rename = rename;
                         if history {
@@ -368,7 +387,11 @@ impl Editor {
         extension_keys: &[&'static str],
     ) {
         ui.set_min_width(230.0);
-        ui.label(RichText::new("Panels").font(theme::small()).color(theme::TEXT_MUTED));
+        ui.label(
+            RichText::new("Panels")
+                .font(theme::small())
+                .color(theme::TEXT_MUTED),
+        );
         let panels = Panel::BUILTIN
             .into_iter()
             .map(|panel| {
@@ -383,7 +406,10 @@ impl Editor {
             }));
         for (panel, title) in panels {
             let mut open = self.workspace.is_open(&panel);
-            let toggle = ui.add_enabled(panel != Panel::Viewport, egui::Checkbox::new(&mut open, title));
+            let toggle = ui.add_enabled(
+                panel != Panel::Viewport,
+                egui::Checkbox::new(&mut open, title),
+            );
             if toggle.changed() {
                 if open {
                     self.workspace.focus(panel);
@@ -393,7 +419,11 @@ impl Editor {
             }
         }
         ui.separator();
-        ui.label(RichText::new("Layouts").font(theme::small()).color(theme::TEXT_MUTED));
+        ui.label(
+            RichText::new("Layouts")
+                .font(theme::small())
+                .color(theme::TEXT_MUTED),
+        );
         for preset in Preset::ALL {
             if ui.button(preset.label()).clicked() {
                 self.workspace.apply_preset(preset, extension_keys);
@@ -403,7 +433,11 @@ impl Editor {
         let saved: Vec<String> = self.workspace.saved_names().map(str::to_owned).collect();
         if !saved.is_empty() {
             ui.separator();
-            ui.label(RichText::new("Saved").font(theme::small()).color(theme::TEXT_MUTED));
+            ui.label(
+                RichText::new("Saved")
+                    .font(theme::small())
+                    .color(theme::TEXT_MUTED),
+            );
             for name in saved {
                 ui.horizontal(|ui| {
                     if ui.button(&name).clicked() {
@@ -429,14 +463,19 @@ impl Editor {
             );
             let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
             if ui
-                .add_enabled(!self.workspace.new_name.trim().is_empty(), Button::new("Save"))
+                .add_enabled(
+                    !self.workspace.new_name.trim().is_empty(),
+                    Button::new("Save"),
+                )
                 .on_hover_text("Save the current layout under this name")
                 .clicked()
                 || enter
             {
                 let name = std::mem::take(&mut self.workspace.new_name);
                 match self.workspace.save_as(&name) {
-                    Ok(()) => self.console.info("Layout", format!("Saved layout {}", name.trim())),
+                    Ok(()) => self
+                        .console
+                        .info("Layout", format!("Saved layout {}", name.trim())),
                     Err(error) => self.console.log(Severity::Warning, "Layout", error),
                 }
             }
@@ -447,7 +486,11 @@ impl Editor {
         let mut open_console = false;
         egui::TopBottomPanel::bottom("status")
             .exact_height(26.0)
-            .frame(Frame::new().fill(theme::CHROME).inner_margin(Margin::symmetric(10, 0)))
+            .frame(
+                Frame::new()
+                    .fill(theme::CHROME)
+                    .inner_margin(Margin::symmetric(10, 0)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     let (dot, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
@@ -471,7 +514,9 @@ impl Editor {
                             .allocate_ui(vec2(width, 20.0), |ui| {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(&entry.message).font(theme::small()).color(color),
+                                        RichText::new(&entry.message)
+                                            .font(theme::small())
+                                            .color(color),
                                     )
                                     .truncate()
                                     .sense(Sense::click()),
@@ -516,8 +561,11 @@ impl Editor {
 
 fn toolbar_divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(9.0, 18.0), Sense::hover());
-    ui.painter()
-        .vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0, theme::LINE_STRONG));
+    ui.painter().vline(
+        rect.center().x,
+        rect.y_range(),
+        egui::Stroke::new(1.0_f32, theme::LINE_STRONG),
+    );
 }
 
 #[derive(Default)]
@@ -617,7 +665,9 @@ impl TabViewer for Tabs<'_, '_> {
                 self.out.frame |= output.frame;
             }
             Panel::Inspector => {
-                if let Some(edit) = inspector(ui, self.scene, *self.selected, self.tools.has_environment) {
+                if let Some(edit) =
+                    inspector(ui, self.scene, *self.selected, self.tools.has_environment)
+                {
                     self.out.edit = Some(edit);
                 }
             }
@@ -700,7 +750,11 @@ fn play_controls(ui: &mut Ui, state: PlayState, time: f64) -> Option<PlayCommand
     {
         command = Some(PlayCommand::Pause);
     }
-    let stop = Button::new("⏹").fill(if running { theme::SELECTED } else { theme::FIELD });
+    let stop = Button::new("⏹").fill(if running {
+        theme::SELECTED
+    } else {
+        theme::FIELD
+    });
     if ui
         .add_enabled(running, stop)
         .on_hover_text("Stop and restore the edited scene (Ctrl+P)")
@@ -711,29 +765,50 @@ fn play_controls(ui: &mut Ui, state: PlayState, time: f64) -> Option<PlayCommand
     if running {
         let seconds = time.max(0.0);
         let clock = format!("{}:{:04.1}", (seconds / 60.0) as u64, seconds % 60.0);
-        ui.label(RichText::new(clock).font(theme::mono()).color(theme::TEXT_MUTED))
-            .on_hover_text("Simulated time since Play");
+        ui.label(
+            RichText::new(clock)
+                .font(theme::mono())
+                .color(theme::TEXT_MUTED),
+        )
+        .on_hover_text("Simulated time since Play");
     }
     command
 }
 
 /// Returns the chosen command, whether Rename was chosen and whether to show History.
-fn edit_menu(ui: &mut Ui, has_selection: bool, history: &History) -> (Option<EditCommand>, bool, bool) {
+fn edit_menu(
+    ui: &mut Ui,
+    has_selection: bool,
+    history: &History,
+) -> (Option<EditCommand>, bool, bool) {
     ui.set_min_width(220.0);
     let (undo, redo) = (history.undo_label(), history.redo_label());
     let mut command = None;
-    let mut item = |ui: &mut Ui, enabled: bool, label: String, shortcut: &str, value: EditCommand| {
-        let button = Button::new(label).shortcut_text(shortcut);
-        if ui.add_enabled(enabled, button).clicked() {
-            command = Some(value);
-            ui.close();
-        }
-    };
+    let mut item =
+        |ui: &mut Ui, enabled: bool, label: String, shortcut: &str, value: EditCommand| {
+            let button = Button::new(label).shortcut_text(shortcut);
+            if ui.add_enabled(enabled, button).clicked() {
+                command = Some(value);
+                ui.close();
+            }
+        };
     let step = |verb: &str, label: Option<&str>| {
         label.map_or_else(|| verb.to_owned(), |label| format!("{verb} {label}"))
     };
-    item(ui, undo.is_some(), step("Undo", undo), "Ctrl+Z", EditCommand::Undo);
-    item(ui, redo.is_some(), step("Redo", redo), "Ctrl+Y", EditCommand::Redo);
+    item(
+        ui,
+        undo.is_some(),
+        step("Undo", undo),
+        "Ctrl+Z",
+        EditCommand::Undo,
+    );
+    item(
+        ui,
+        redo.is_some(),
+        step("Redo", redo),
+        "Ctrl+Y",
+        EditCommand::Redo,
+    );
     ui.separator();
     let mut rename = false;
     if ui
@@ -779,9 +854,15 @@ fn inspector(
         .id_salt("inspector_fields")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if let Some(entity) = scene.entities.iter_mut().find(|entity| Some(entity.id) == selected) {
+            if let Some(entity) = scene
+                .entities
+                .iter_mut()
+                .find(|entity| Some(entity.id) == selected)
+            {
                 let before = (entity.name.clone(), entity.transform, entity.material);
-                let components_changed = ui.push_id(entity.id, |ui| inspect_entity(ui, entity, locked)).inner;
+                let components_changed = ui
+                    .push_id(entity.id, |ui| inspect_entity(ui, entity, locked))
+                    .inner;
                 edited |= components_changed
                     || before.0 != entity.name
                     || before.1 != entity.transform
@@ -798,7 +879,12 @@ fn inspector(
             inspect_atmosphere(ui, &mut scene.atmosphere, has_environment);
             edited |= before != scene.atmosphere;
         });
-    edited.then(|| ("Edit properties".to_owned(), Some(edit_key("inspector", selected))))
+    edited.then(|| {
+        (
+            "Edit properties".to_owned(),
+            Some(edit_key("inspector", selected)),
+        )
+    })
 }
 
 /// Returns true when a component changed.
@@ -808,13 +894,25 @@ fn inspect_entity(ui: &mut Ui, entity: &mut Entity, locked: bool) -> bool {
         .map_or((Icon::Folder, "Group"), |mesh| (Icon::Mesh, mesh.label()));
     ui.horizontal(|ui| {
         icons::paint(ui, icon, theme::ACCENT);
-        ui.label(RichText::new(kind).font(theme::small()).color(theme::ACCENT));
+        ui.label(
+            RichText::new(kind)
+                .font(theme::small())
+                .color(theme::ACCENT),
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if entity.hidden {
-                ui.label(RichText::new("Hidden").font(theme::small()).color(theme::TEXT_MUTED));
+                ui.label(
+                    RichText::new("Hidden")
+                        .font(theme::small())
+                        .color(theme::TEXT_MUTED),
+                );
             }
             if locked {
-                ui.label(RichText::new("Locked").font(theme::small()).color(theme::WARNING));
+                ui.label(
+                    RichText::new("Locked")
+                        .font(theme::small())
+                        .color(theme::WARNING),
+                );
             }
         });
     });
@@ -830,8 +928,22 @@ fn inspect_entity(ui: &mut Ui, entity: &mut Entity, locked: bool) -> bool {
     section_heading(ui, "Transform");
     ui.add_enabled_ui(!locked, |ui| {
         let transform = &mut entity.transform;
-        transform_row(ui, "Position", &mut transform.position, -1_000.0..=1_000.0, 0.04, " m");
-        transform_row(ui, "Rotation", &mut transform.rotation, -360.0..=360.0, 0.5, "°");
+        transform_row(
+            ui,
+            "Position",
+            &mut transform.position,
+            -1_000.0..=1_000.0,
+            0.04,
+            " m",
+        );
+        transform_row(
+            ui,
+            "Rotation",
+            &mut transform.rotation,
+            -360.0..=360.0,
+            0.5,
+            "°",
+        );
         transform_row(ui, "Scale", &mut transform.scale, 0.005..=100.0, 0.01, "");
     });
     if locked {
@@ -857,7 +969,13 @@ fn inspect_entity(ui: &mut Ui, entity: &mut Entity, locked: bool) -> bool {
             });
         });
         slider_field(ui, "Metallic", &mut entity.material.metallic, 0.0..=1.0, "");
-        slider_field(ui, "Roughness", &mut entity.material.roughness, 0.04..=1.0, "");
+        slider_field(
+            ui,
+            "Roughness",
+            &mut entity.material.roughness,
+            0.04..=1.0,
+            "",
+        );
     }
     inspect_components(ui, entity)
 }
@@ -902,8 +1020,14 @@ fn inspect_components(ui: &mut Ui, entity: &mut Entity) -> bool {
     ui.add_enabled_ui(!available.is_empty(), |ui| {
         ui.menu_button("Add Component", |ui| {
             for info in available {
-                if ui.button(info.label).on_hover_text(info.description).clicked() {
-                    entity.components.insert(info.key.to_owned(), (info.default)());
+                if ui
+                    .button(info.label)
+                    .on_hover_text(info.description)
+                    .clicked()
+                {
+                    entity
+                        .components
+                        .insert(info.key.to_owned(), (info.default)());
                     changed = true;
                     ui.close();
                 }
@@ -956,17 +1080,25 @@ fn transform_row(
 
 fn inspect_sun(ui: &mut Ui, sun: &mut Sun) {
     ui.separator();
-    egui::CollapsingHeader::new(RichText::new("Scene Lighting").size(theme::SIZE_TITLE).strong())
-        .id_salt("sun")
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                icons::paint(ui, Icon::Sun, theme::ACCENT);
-                ui.label(RichText::new("Directional Light").font(theme::small()).color(theme::ACCENT));
-            });
-            slider_field(ui, "Azimuth", &mut sun.azimuth, -180.0..=180.0, "°");
-            slider_field(ui, "Elevation", &mut sun.elevation, 5.0..=85.0, "°");
-            slider_field(ui, "Intensity", &mut sun.intensity, 0.0..=8.0, "");
+    egui::CollapsingHeader::new(
+        RichText::new("Scene Lighting")
+            .size(theme::SIZE_TITLE)
+            .strong(),
+    )
+    .id_salt("sun")
+    .show(ui, |ui| {
+        ui.horizontal(|ui| {
+            icons::paint(ui, Icon::Sun, theme::ACCENT);
+            ui.label(
+                RichText::new("Directional Light")
+                    .font(theme::small())
+                    .color(theme::ACCENT),
+            );
         });
+        slider_field(ui, "Azimuth", &mut sun.azimuth, -180.0..=180.0, "°");
+        slider_field(ui, "Elevation", &mut sun.elevation, 5.0..=85.0, "°");
+        slider_field(ui, "Intensity", &mut sun.intensity, 0.0..=8.0, "");
+    });
 }
 
 fn inspect_atmosphere(ui: &mut Ui, atmosphere: &mut Atmosphere, has_environment: bool) {
@@ -974,7 +1106,13 @@ fn inspect_atmosphere(ui: &mut Ui, atmosphere: &mut Atmosphere, has_environment:
     egui::CollapsingHeader::new(RichText::new("Atmosphere").size(theme::SIZE_TITLE).strong())
         .id_salt("atmosphere")
         .show(ui, |ui| {
-            slider_field(ui, "Fog Density", &mut atmosphere.fog_density, 0.0..=0.10, "");
+            slider_field(
+                ui,
+                "Fog Density",
+                &mut atmosphere.fog_density,
+                0.0..=0.10,
+                "",
+            );
             slider_field(ui, "Sky Haze", &mut atmosphere.haze, 1.0..=8.0, "");
             if has_environment {
                 ui.checkbox(&mut atmosphere.environment, "Forest HDR panorama");
@@ -991,14 +1129,24 @@ fn inspect_atmosphere(ui: &mut Ui, atmosphere: &mut Atmosphere, has_environment:
         });
 }
 
-fn slider_field(ui: &mut Ui, label: &str, value: &mut f32, range: RangeInclusive<f32>, suffix: &str) {
+fn slider_field(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    suffix: &str,
+) {
     ui.push_id(label, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new(label).color(theme::TEXT_MUTED));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let old_value = *value;
-                ui.add(egui::Slider::new(value, range).max_decimals(2).suffix(suffix))
-                    .on_hover_text(label);
+                ui.add(
+                    egui::Slider::new(value, range)
+                        .max_decimals(2)
+                        .suffix(suffix),
+                )
+                .on_hover_text(label);
                 if !value.is_finite() {
                     *value = old_value;
                 }
@@ -1026,7 +1174,11 @@ mod tests {
     }
 
     /// Draw the whole editor for one frame at 1600×900 and return its output and the text shown.
-    fn draw_editor(editor: &mut Editor, ctx: &egui::Context, extensions: Vec<Extension<'_>>) -> (Viewport, Vec<String>) {
+    fn draw_editor(
+        editor: &mut Editor,
+        ctx: &egui::Context,
+        extensions: Vec<Extension<'_>>,
+    ) -> (Viewport, Vec<String>) {
         let mut scene = Scene::demo();
         let mut selected = Some(1);
         let mut mode = Mode::Translate;
@@ -1034,8 +1186,9 @@ mod tests {
         let mut graphics = Settings::default();
         let geometry = Geometry::new();
         let camera = Camera::default();
-        let mut browser = AssetBrowser::default();
+        let mut browser = ContentBrowser::default();
         let mut result = None;
+        let mut extensions = Some(extensions);
         let output = ctx.run(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
@@ -1062,7 +1215,7 @@ mod tests {
                         camera: &camera,
                         geometry: &geometry,
                         gpu_sample: None,
-                        extensions,
+                        extensions: extensions.take().unwrap_or_default(),
                     },
                 ));
             },
@@ -1082,15 +1235,30 @@ mod tests {
     fn every_preset_draws_a_viewport_and_registered_extensions_dock_like_builtins() {
         let ctx = egui::Context::default();
         for preset in Preset::ALL {
-            let mut editor = Editor::new(&ctx, Options { persist_layout: false, preset: Some(preset) });
+            let mut editor = Editor::new(
+                &ctx,
+                Options {
+                    persist_layout: false,
+                    preset: Some(preset),
+                },
+            );
             draw_editor(&mut editor, &ctx, Vec::new());
             let (viewport, texts) = draw_editor(&mut editor, &ctx, Vec::new());
             let response = viewport.response.expect("viewport tab is visible");
-            assert!(response.rect.width() > 600.0 && response.rect.height() > 300.0, "{preset:?}");
+            assert!(
+                response.rect.width() > 600.0 && response.rect.height() > 300.0,
+                "{preset:?}"
+            );
             assert!(texts.iter().any(|text| text == "Outliner"));
         }
 
-        let mut editor = Editor::new(&ctx, Options { persist_layout: false, preset: Some(Preset::Default) });
+        let mut editor = Editor::new(
+            &ctx,
+            Options {
+                persist_layout: false,
+                preset: Some(Preset::Default),
+            },
+        );
         editor.workspace.focus(Panel::Extension("mixer".into()));
         let mut calls = 0;
         let (viewport, texts) = draw_editor(
@@ -1104,7 +1272,10 @@ mod tests {
         );
         assert!(texts.iter().any(|text| text == "Audio Mixer"));
         assert!(texts.iter().any(|text| text == "Mixer body"));
-        assert_eq!(viewport.edit.as_ref().map(|(label, _)| label.as_str()), Some("Edit Audio Mixer"));
+        assert_eq!(
+            viewport.edit.as_ref().map(|(label, _)| label.as_str()),
+            Some("Edit Audio Mixer")
+        );
         assert_eq!(calls, 1);
 
         // Without the subsystem the tab is dropped instead of showing an empty panel.

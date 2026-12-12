@@ -24,7 +24,7 @@ fn polyline(painter: &Painter, center: Pos2, points: &[[f32; 2]], stroke: Stroke
 }
 
 pub fn draw(painter: &Painter, center: Pos2, kind: Icon, tint: Color32) {
-    let stroke = Stroke::new(1.15, tint);
+    let stroke = Stroke::new(1.15_f32, tint);
     match kind {
         Icon::Folder => polyline(
             painter,
@@ -55,7 +55,12 @@ pub fn draw(painter: &Painter, center: Pos2, kind: Icon, tint: Color32) {
                 ],
                 stroke,
             );
-            polyline(painter, center, &[[-5.0, -3.0], [0.0, 0.0], [5.0, -3.0]], stroke);
+            polyline(
+                painter,
+                center,
+                &[[-5.0, -3.0], [0.0, 0.0], [5.0, -3.0]],
+                stroke,
+            );
             polyline(painter, center, &[[0.0, 0.0], [0.0, 6.0]], stroke);
         }
         Icon::Scene => polyline(
@@ -90,13 +95,13 @@ pub fn caret(painter: &Painter, center: Pos2, open: bool, color: Color32) {
     };
     painter.line(
         points.map(|offset| center + offset).to_vec(),
-        Stroke::new(1.2, color),
+        Stroke::new(1.2_f32, color),
     );
 }
 
 /// An eye; struck through when `open` is false.
 pub fn eye(painter: &Painter, center: Pos2, open: bool, color: Color32) {
-    let stroke = Stroke::new(1.1, color);
+    let stroke = Stroke::new(1.1_f32, color);
     let arc = |sign: f32| -> Vec<Pos2> {
         (0..=10)
             .map(|step| {
@@ -116,7 +121,7 @@ pub fn eye(painter: &Painter, center: Pos2, open: bool, color: Color32) {
 
 /// A padlock; the shackle lifts when unlocked.
 pub fn lock(painter: &Painter, center: Pos2, locked: bool, color: Color32) {
-    let stroke = Stroke::new(1.1, color);
+    let stroke = Stroke::new(1.1_f32, color);
     let body = Rect::from_center_size(center + vec2(0.0, 2.0), vec2(9.0, 6.5));
     painter.rect_stroke(body, 1.0, stroke, eframe::egui::StrokeKind::Middle);
     let lift = if locked { 0.0 } else { -2.0 };
@@ -141,7 +146,7 @@ fn pos(x: f32, y: f32) -> Pos2 {
 
 /// The Framework mark: two stacked chevrons.
 pub fn mark(painter: &Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.7, color);
+    let stroke = Stroke::new(1.7_f32, color);
     for points in [
         [vec2(-7.0, 1.5), vec2(0.0, -7.0), vec2(7.0, 1.5)],
         [vec2(-7.0, 6.5), vec2(0.0, -2.0), vec2(7.0, 6.5)],

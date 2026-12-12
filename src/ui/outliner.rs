@@ -136,7 +136,9 @@ impl Outliner {
                     );
                 } else if shown.as_ref().is_some_and(HashSet::is_empty) {
                     ui.add_space(theme::SPACE_S);
-                    ui.label(RichText::new("No objects match the search.").color(theme::TEXT_FAINT));
+                    ui.label(
+                        RichText::new("No objects match the search.").color(theme::TEXT_FAINT),
+                    );
                 }
                 background(ui, scene, selected, &mut output);
             });
@@ -151,8 +153,7 @@ impl Outliner {
                 .on_hover_text(&scene.name);
             if dirty {
                 let (dot, response) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                ui.painter()
-                    .circle_filled(dot.center(), 3.0, theme::ACCENT);
+                ui.painter().circle_filled(dot.center(), 3.0, theme::ACCENT);
                 response.on_hover_text("Unsaved changes");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -184,13 +185,22 @@ impl Outliner {
         ui.add_space(theme::SPACE_XS);
     }
 
-    fn branch(&mut self, ui: &mut Ui, context: &mut Context<'_>, parent: Option<u32>, depth: usize) {
+    fn branch(
+        &mut self,
+        ui: &mut Ui,
+        context: &mut Context<'_>,
+        parent: Option<u32>,
+        depth: usize,
+    ) {
         let Some(indices) = context.children.get(&parent) else {
             return;
         };
         for &index in indices {
             let entity = &context.scene.entities[index];
-            if context.shown.is_some_and(|shown| !shown.contains(&entity.id)) {
+            if context
+                .shown
+                .is_some_and(|shown| !shown.contains(&entity.id))
+            {
                 continue;
             }
             let has_children = context.children.contains_key(&Some(entity.id));
@@ -215,8 +225,10 @@ impl Outliner {
         let scene = context.scene;
         let id = entity.id;
         let active = *context.selected == Some(id);
-        let (row, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW_HEIGHT), Sense::hover());
+        let (row, _) = ui.allocate_exact_size(
+            vec2(ui.available_width(), theme::ROW_HEIGHT),
+            Sense::hover(),
+        );
         if context.reveal == Some(id) {
             ui.scroll_to_rect(row, None);
         }
@@ -224,15 +236,23 @@ impl Outliner {
             return;
         }
         let indent = (depth as f32 * 14.0).min((row.width() - 120.0).max(0.0));
-        let caret = Rect::from_min_size(row.min + vec2(indent + 2.0, 0.0), vec2(16.0, row.height()));
-        let lock = Rect::from_center_size(pos2(row.right() - 12.0, row.center().y), vec2(20.0, 20.0));
+        let caret =
+            Rect::from_min_size(row.min + vec2(indent + 2.0, 0.0), vec2(16.0, row.height()));
+        let lock =
+            Rect::from_center_size(pos2(row.right() - 12.0, row.center().y), vec2(20.0, 20.0));
         let eye = lock.translate(vec2(-22.0, 0.0));
-        let label = Rect::from_min_max(pos2(caret.right() + 2.0, row.top()), pos2(eye.left() - 2.0, row.bottom()));
+        let label = Rect::from_min_max(
+            pos2(caret.right() + 2.0, row.top()),
+            pos2(eye.left() - 2.0, row.bottom()),
+        );
 
         let row_id = ui.make_persistent_id(("outliner", id));
         let item = ui.interact(row, row_id, Sense::click_and_drag());
-        item.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, &entity.name));
-        let caret_response = has_children.then(|| ui.interact(caret, row_id.with("caret"), Sense::click()));
+        item.widget_info(|| {
+            WidgetInfo::selected(WidgetType::SelectableLabel, true, active, &entity.name)
+        });
+        let caret_response =
+            has_children.then(|| ui.interact(caret, row_id.with("caret"), Sense::click()));
         let eye_response = ui.interact(eye, row_id.with("eye"), Sense::click());
         let lock_response = ui.interact(lock, row_id.with("lock"), Sense::click());
 
@@ -287,7 +307,10 @@ impl Outliner {
         if active {
             painter.rect_filled(row, theme::RADIUS, theme::SELECTED);
             painter.rect_filled(
-                Rect::from_min_max(row.min + vec2(0.0, 4.0), pos2(row.left() + 2.0, row.bottom() - 4.0)),
+                Rect::from_min_max(
+                    row.min + vec2(0.0, 4.0),
+                    pos2(row.left() + 2.0, row.bottom() - 4.0),
+                ),
                 1.0,
                 theme::ACCENT,
             );
@@ -295,8 +318,17 @@ impl Outliner {
             painter.rect_filled(row, theme::RADIUS, theme::HOVER);
         }
         if let Some(dragged) = hovered_drop.filter(|dragged| *dragged != id) {
-            let color = if drop_valid(dragged) { theme::ACCENT } else { theme::ERROR };
-            painter.rect_stroke(row.shrink(1.0), theme::RADIUS, Stroke::new(1.0, color), egui::StrokeKind::Inside);
+            let color = if drop_valid(dragged) {
+                theme::ACCENT
+            } else {
+                theme::ERROR
+            };
+            painter.rect_stroke(
+                row.shrink(1.0),
+                theme::RADIUS,
+                Stroke::new(1.0_f32, color),
+                egui::StrokeKind::Inside,
+            );
         }
         if has_children {
             icons::caret(&painter, caret.center(), open, theme::TEXT_MUTED);
@@ -310,12 +342,20 @@ impl Outliner {
         } else {
             theme::TEXT.gamma_multiply(0.92)
         };
-        let kind = if entity.mesh.is_some() { icons::Icon::Mesh } else { icons::Icon::Folder };
+        let kind = if entity.mesh.is_some() {
+            icons::Icon::Mesh
+        } else {
+            icons::Icon::Folder
+        };
         icons::draw(
             &painter,
             pos2(label.left() + 8.0, row.center().y),
             kind,
-            if active { theme::ACCENT } else { theme::TEXT_MUTED },
+            if active {
+                theme::ACCENT
+            } else {
+                theme::TEXT_MUTED
+            },
         );
         let text_rect = Rect::from_min_max(pos2(label.left() + 20.0, row.top()), label.max);
         if self.renaming.as_ref().is_some_and(|rename| rename.id == id) {
@@ -442,12 +482,20 @@ fn row_menu(ui: &mut Ui, scene: &Scene, entity: &Entity, frame: &mut bool) -> Op
     ui.set_min_width(190.0);
     let mut command = None;
     let mut item = |ui: &mut Ui, label: &str, shortcut: &str, value: EditCommand| {
-        if ui.add(egui::Button::new(label).shortcut_text(shortcut)).clicked() {
+        if ui
+            .add(egui::Button::new(label).shortcut_text(shortcut))
+            .clicked()
+        {
             command = Some(value);
             ui.close();
         }
     };
-    item(ui, "Rename", "F2", EditCommand::Rename(entity.id, String::new()));
+    item(
+        ui,
+        "Rename",
+        "F2",
+        EditCommand::Rename(entity.id, String::new()),
+    );
     item(ui, "Duplicate", "Ctrl+D", EditCommand::Duplicate);
     item(ui, "Delete", "Del", EditCommand::Delete);
     item(ui, "Group", "", EditCommand::Group);
@@ -475,7 +523,10 @@ fn row_menu(ui: &mut Ui, scene: &Scene, entity: &Entity, frame: &mut bool) -> Op
     }
     ui.separator();
     if ui
-        .add_enabled(scene.is_visible(entity.id), egui::Button::new("Frame in Viewport").shortcut_text("F"))
+        .add_enabled(
+            scene.is_visible(entity.id),
+            egui::Button::new("Frame in Viewport").shortcut_text("F"),
+        )
         .clicked()
     {
         *frame = true;
@@ -518,7 +569,7 @@ fn background(ui: &mut Ui, scene: &Scene, selected: &mut Option<u32>, output: &m
         painter.rect_stroke(
             rect.shrink(1.0),
             theme::RADIUS,
-            Stroke::new(1.0, theme::ACCENT),
+            Stroke::new(1.0_f32, theme::ACCENT),
             egui::StrokeKind::Inside,
         );
         painter.text(
@@ -562,7 +613,7 @@ fn ghost_label(painter: &Painter, anchor: Pos2, text: &str) {
         rect,
         theme::RADIUS,
         theme::FIELD,
-        Stroke::new(1.0, theme::ACCENT),
+        Stroke::new(1.0_f32, theme::ACCENT),
         egui::StrokeKind::Inside,
     );
     painter.galley(rect.min + vec2(6.0, 3.0), galley, theme::TEXT);
@@ -625,7 +676,12 @@ mod tests {
         }
 
         fn id(&self, name: &str) -> u32 {
-            self.scene.entities.iter().find(|e| e.name == name).unwrap().id
+            self.scene
+                .entities
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap()
+                .id
         }
     }
 
@@ -636,7 +692,10 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        vec![vec![Event::PointerMoved(pos), button(true)], vec![button(false)]]
+        vec![
+            vec![Event::PointerMoved(pos), button(true)],
+            vec![button(false)],
+        ]
     }
 
     #[test]
@@ -716,7 +775,10 @@ mod tests {
             .iter()
             .map(|id| scene.entity(*id).unwrap().name.as_str())
             .collect();
-        assert_eq!(names, HashSet::from(["Meridian ring", "Armillary", "Observatory"]));
+        assert_eq!(
+            names,
+            HashSet::from(["Meridian ring", "Armillary", "Observatory"])
+        );
         assert!(filtered(&scene, " ").is_none());
 
         let mut harness = Harness::new();
@@ -737,7 +799,13 @@ mod tests {
         for events in clicks {
             harness.frame(events);
         }
-        assert!(harness.outliner.renaming.as_ref().is_some_and(|r| r.id == grove));
+        assert!(
+            harness
+                .outliner
+                .renaming
+                .as_ref()
+                .is_some_and(|r| r.id == grove)
+        );
         harness.frame(vec![]);
         let select_all = Event::Key {
             key: Key::A,
@@ -755,7 +823,9 @@ mod tests {
             modifiers: Modifiers::NONE,
         };
         let (command, _) = harness.frame(vec![enter]);
-        assert!(matches!(command, Some(EditCommand::Rename(id, ref name)) if id == grove && name == "Conifers"));
+        assert!(
+            matches!(command, Some(EditCommand::Rename(id, ref name)) if id == grove && name == "Conifers")
+        );
         assert!(harness.outliner.renaming.is_none());
     }
 }

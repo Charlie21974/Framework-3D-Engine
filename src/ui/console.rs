@@ -249,7 +249,12 @@ impl Console {
 
 fn clock(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
-    format!("{:02}:{:02}:{:02}", total / 3600, total / 60 % 60, total % 60)
+    format!(
+        "{:02}:{:02}:{:02}",
+        total / 3600,
+        total / 60 % 60,
+        total % 60
+    )
 }
 
 fn format_entry(entry: &Entry) -> String {

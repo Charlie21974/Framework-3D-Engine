@@ -5,6 +5,7 @@
 //! It then appears in **Window → Panels**, can be docked anywhere and is saved with layouts.
 
 pub mod console;
+pub mod content;
 pub mod history;
 pub mod icons;
 pub mod outliner;
@@ -18,6 +19,8 @@ use eframe::egui::Ui;
 
 use crate::scene::Scene;
 
+type PanelFn<'a> = Box<dyn FnMut(&mut Ui, &mut Scene, Option<u32>) -> bool + 'a>;
+
 /// A subsystem panel. `ui` draws it and returns true when it changed the scene, which
 /// records an undo step labelled "Edit <title>".
 ///
@@ -29,7 +32,7 @@ use crate::scene::Scene;
 pub struct Extension<'a> {
     pub key: &'static str,
     pub title: &'static str,
-    pub ui: Box<dyn FnMut(&mut Ui, &mut Scene, Option<u32>) -> bool + 'a>,
+    pub ui: PanelFn<'a>,
 }
 
 impl<'a> Extension<'a> {
