@@ -3,8 +3,9 @@ struct Screen {
     @location(0) uv: vec2<f32>,
 };
 
-@group(0) @binding(0) var hdr_image: texture_2d<f32>;
-@group(0) @binding(1) var hdr_sampler: sampler;
+// Tone-mapped, display-encoded color from the post chain.
+@group(0) @binding(0) var display_image: texture_2d<f32>;
+@group(0) @binding(1) var display_sampler: sampler;
 // x enables FXAA, y controls sharpening. z and w are reserved.
 @group(0) @binding(2) var<uniform> options: vec4<f32>;
 
@@ -20,18 +21,7 @@ fn resolve_vs(@builtin(vertex_index) vertex: u32) -> Screen {
 }
 
 fn display_color(uv: vec2<f32>) -> vec3<f32> {
-    let linear = max(textureSampleLevel(hdr_image, hdr_sampler, uv, 0.0).rgb, vec3<f32>(0.0));
-    // Tone-map after resolving MSAA in scene-linear light. Egui composites the encoded output.
-    let mapped = clamp(
-        linear * (2.51 * linear + 0.03) / (linear * (2.43 * linear + 0.59) + 0.14),
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
-    return select(
-        12.92 * mapped,
-        1.055 * pow(mapped, vec3<f32>(1.0 / 2.4)) - 0.055,
-        mapped > vec3<f32>(0.0031308),
-    );
+    return textureSampleLevel(display_image, display_sampler, uv, 0.0).rgb;
 }
 
 fn luma(color: vec3<f32>) -> f32 {
@@ -45,7 +35,7 @@ fn resolve_fs(input: Screen) -> @location(0) vec4<f32> {
         return vec4<f32>(center, 1.0);
     }
 
-    let texel = 1.0 / vec2<f32>(textureDimensions(hdr_image));
+    let texel = 1.0 / vec2<f32>(textureDimensions(display_image));
     let nw = display_color(input.uv + texel * vec2<f32>(-1.0, -1.0));
     let ne = display_color(input.uv + texel * vec2<f32>( 1.0, -1.0));
     let sw = display_color(input.uv + texel * vec2<f32>(-1.0,  1.0));

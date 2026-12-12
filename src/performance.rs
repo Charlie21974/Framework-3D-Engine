@@ -61,6 +61,9 @@ pub struct Benchmark {
     triangles: u64,
     culled: u64,
     lod: u64,
+    shadow_instances: u64,
+    /// Summed GPU time and sample count per pass label, in first-seen order.
+    passes: Vec<(&'static str, f64, u64)>,
     finished: bool,
 }
 
@@ -72,6 +75,7 @@ impl Benchmark {
         adapter: &str,
         stats: RenderStats,
         gpu_sample: Option<Duration>,
+        gpu_passes: &[(&'static str, Duration)],
     ) -> bool {
         if self.finished {
             return true;
@@ -86,9 +90,11 @@ impl Benchmark {
             self.triangles += stats.triangles;
             self.culled += stats.culled as u64;
             self.lod += stats.lod as u64;
+            self.shadow_instances += stats.shadow_instances as u64;
             if let Some(time) = gpu_sample {
                 self.gpu_count += 1;
                 self.gpu_total_ms += time.as_secs_f64() * 1_000.0;
+                self.record_passes(gpu_passes);
             }
         }
         if elapsed < WARMUP + SAMPLE || self.samples.is_empty() {
@@ -111,7 +117,7 @@ impl Benchmark {
             )
         };
         println!(
-            "{adapter} | viewport {width}x{height} px | rendered {render_width}x{render_height} px | {}× samples | {count} frames | {:.1} FPS | mean {mean:.2} ms | p50 {:.2} ms | p95 {:.2} ms | p99 {:.2} ms | {gpu} | {:.1} draws, {:.0} triangles, {:.1} culled, {:.1} LOD per frame",
+            "{adapter} | viewport {width}x{height} px | rendered {render_width}x{render_height} px | {}× samples | {count} frames | {:.1} FPS | mean {mean:.2} ms | p50 {:.2} ms | p95 {:.2} ms | p99 {:.2} ms | {gpu} | {:.1} draws, {:.0} triangles, {:.1} culled, {:.1} LOD, {:.1} shadow instances per frame | {} cascades",
             stats.msaa,
             1_000.0 / mean,
             percentile(0.50),
@@ -121,9 +127,34 @@ impl Benchmark {
             workload(self.triangles),
             workload(self.culled),
             workload(self.lod),
+            workload(self.shadow_instances),
+            stats.cascades,
         );
+        if !self.passes.is_empty() {
+            let passes = self
+                .passes
+                .iter()
+                .map(|(label, total, samples)| format!("{label} {:.3} ms", total / *samples as f64))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            println!("GPU passes (mean): {passes}");
+        }
         self.finished = true;
         true
+    }
+}
+
+impl Benchmark {
+    fn record_passes(&mut self, passes: &[(&'static str, Duration)]) {
+        for &(label, time) in passes {
+            let milliseconds = time.as_secs_f64() * 1_000.0;
+            if let Some(entry) = self.passes.iter_mut().find(|entry| entry.0 == label) {
+                entry.1 += milliseconds;
+                entry.2 += 1;
+            } else {
+                self.passes.push((label, milliseconds, 1));
+            }
+        }
     }
 }
 
@@ -146,5 +177,16 @@ mod tests {
         assert_eq!(metrics.frame_ms, Some(15.0));
         assert!((metrics.fps.unwrap() - 66.667).abs() < 0.001);
         assert_eq!(metrics.history_ms, &[10.0, 20.0]);
+    }
+
+    #[test]
+    fn benchmark_averages_each_gpu_pass() {
+        let mut benchmark = Benchmark::default();
+        let ms = Duration::from_millis;
+        benchmark.record_passes(&[("Forward", ms(2)), ("Bloom", ms(1))]);
+        benchmark.record_passes(&[("Forward", ms(4))]);
+        assert_eq!(benchmark.passes.len(), 2);
+        assert_eq!(benchmark.passes[0], ("Forward", 6.0, 2));
+        assert_eq!(benchmark.passes[1], ("Bloom", 1.0, 1));
     }
 }

@@ -1,3 +1,4 @@
+mod ao;
 mod asset_browser;
 mod assets;
 mod behaviours;
@@ -13,6 +14,8 @@ mod graphics;
 mod history;
 mod launch;
 mod performance;
+mod post;
+mod postfx;
 mod project;
 mod quality;
 mod render;
@@ -861,6 +864,7 @@ impl eframe::App for FrameworkEngine {
                     self.renderer.adapter_name(),
                     self.renderer.stats(),
                     self.renderer.gpu_sample(),
+                    self.renderer.gpu_passes(),
                 )
             }) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

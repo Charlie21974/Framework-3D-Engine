@@ -1,11 +1,35 @@
+// Frame uniforms. The first seven fields keep their original order and meaning so other
+// pipelines may declare only that prefix. New fields are appended.
 struct Frame {
     view_projection: mat4x4<f32>,
     inverse_view_projection: mat4x4<f32>,
+    // Cascade 0, kept for older consumers.
     light_view_projection: mat4x4<f32>,
     eye: vec4<f32>,
+    // xyz: direction toward the sun, w: intensity.
     sun: vec4<f32>,
+    // x: cascade count, y: softness, z: reserved, w: shadows enabled.
     shadow_options: vec4<f32>,
+    // x: fog density, y: haze, z: HDR panorama enabled, w: panorama rotation (radians).
     atmosphere: vec4<f32>,
+    view: mat4x4<f32>,
+    cascades: array<mat4x4<f32>, 4>,
+    // World-space texel size per cascade.
+    cascade_texels: vec4<f32>,
+    // World-space distance covered by each cascade's depth range.
+    cascade_depths: vec4<f32>,
+    // x: PCF taps, y: PCSS blocker taps (0 = PCF only), z: light size (tan), w: PCF radius (m).
+    shadow_filter: vec4<f32>,
+    // x: fade start depth, y: fade end depth, z: cascade blend band (uv), w: reserved.
+    shadow_range: vec4<f32>,
+    // xy: render size, zw: reciprocal size.
+    screen: vec4<f32>,
+    // x: screen-space lighting texture valid, y: HDRI intensity relative to the sun.
+    effects: vec4<f32>,
+    // rgb: sun color before intensity, w: ambient source (0 procedural, 1 HDRI, 2 sky module).
+    sun_color: vec4<f32>,
+    // Ambient irradiance / pi as order-2 spherical harmonics (rgb per coefficient).
+    ambient_sh: array<vec4<f32>, 9>,
 };
 
 struct Vertex {
@@ -24,12 +48,17 @@ struct Vertex {
 };
 
 struct Surface {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) @interpolate(flat) color_metallic: vec4<f32>,
     @location(3) @interpolate(flat) roughness_selected: vec2<f32>,
     @location(4) uv: vec2<f32>,
+};
+
+struct Depth {
+    @builtin(position) @invariant clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
 };
 
 struct Sky {
@@ -38,10 +67,15 @@ struct Sky {
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
-@group(1) @binding(0) var shadow_map: texture_depth_2d;
+@group(1) @binding(0) var shadow_map: texture_depth_2d_array;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
+@group(1) @binding(2) var shadow_points: sampler;
+// r: ambient occlusion, g: sun contact shadow. Valid when frame.effects.x is set.
+@group(1) @binding(3) var screen_lighting: texture_2d<f32>;
 @group(2) @binding(0) var photo_sky: texture_2d<f32>;
 @group(2) @binding(1) var photo_sampler: sampler;
+// GGX-prefiltered panorama: mip m holds roughness m / (mips - 1).
+@group(2) @binding(2) var specular_map: texture_2d<f32>;
 @group(3) @binding(0) var material_sampler: sampler;
 @group(3) @binding(1) var base_map: texture_2d<f32>;
 @group(3) @binding(2) var normal_map: texture_2d<f32>;
@@ -70,44 +104,109 @@ fn mesh_vs(input: Vertex) -> Surface {
     );
 }
 
+// Depth prepass. Position math matches mesh_vs exactly so the forward pass can test equal.
 @vertex
-fn shadow_vs(input: Vertex) -> @builtin(position) vec4<f32> {
-    return frame.light_view_projection * world_position(input);
+fn depth_vs(input: Vertex) -> Depth {
+    return Depth(frame.view_projection * world_position(input), input.uv);
 }
 
-fn shadow(position: vec3<f32>, normal: vec3<f32>, cos_light: f32) -> f32 {
+@fragment
+fn depth_alpha_fs(input: Depth) {
+    let alpha = textureSampleLevel(base_map, material_sampler, input.uv, 0.0).a;
+    if material.x > 0.5 && material.w >= 0.0 && alpha < material.w {
+        discard;
+    }
+}
+
+fn interleaved_noise(pixel: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn vogel(index: u32, count: u32, rotation: f32) -> vec2<f32> {
+    let radius = sqrt((f32(index) + 0.5) / f32(count));
+    let angle = f32(index) * 2.39996323 + rotation;
+    return radius * vec2<f32>(cos(angle), sin(angle));
+}
+
+fn cascade_visibility(
+    layer: u32,
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    sin_light: f32,
+    tan_light: f32,
+    rotation: f32,
+) -> f32 {
+    let texel = frame.cascade_texels[layer];
+    let depth_range = frame.cascade_depths[layer];
+    let uv_per_metre = 1.0 / (texel * f32(textureDimensions(shadow_map).x));
+    // Normal offset grows with the texel footprint and the grazing angle.
+    let receiver = position + normal * texel * (0.6 + 1.6 * sin_light);
+    let clip = frame.cascades[layer] * vec4<f32>(receiver, 1.0);
+    let uv = clip.xy * vec2<f32>(0.5, -0.5) + 0.5;
+    let slope = min(tan_light, 4.0);
+    let layer_index = i32(layer);
+
+    var radius = max(frame.shadow_filter.w, texel);
+    let blocker_taps = u32(frame.shadow_filter.y);
+    if blocker_taps > 0u {
+        // PCSS: average the occluders, then widen the filter with their distance.
+        let search = max(frame.shadow_filter.z * 8.0, texel * 3.0);
+        let search_bias = texel * (0.5 + slope) / depth_range;
+        var sum = 0.0;
+        var count = 0.0;
+        for (var i = 0u; i < blocker_taps; i++) {
+            let tap = uv + vogel(i, blocker_taps, rotation + 1.7) * search * uv_per_metre;
+            let depths = textureGather(shadow_map, shadow_points, tap, layer_index);
+            let blockers = vec4<f32>(depths < vec4<f32>(clip.z - search_bias));
+            sum += dot(depths, blockers);
+            count += dot(blockers, vec4<f32>(1.0));
+        }
+        if count < 0.5 {
+            return 1.0;
+        }
+        let distance = max(clip.z - sum / count, 0.0) * depth_range;
+        radius = clamp(distance * frame.shadow_filter.z, texel, search);
+    }
+
+    let bias = (texel * (0.35 + 0.8 * slope) + radius * slope * 0.45) / depth_range;
+    let taps = max(u32(frame.shadow_filter.x), 1u);
+    var visibility = 0.0;
+    for (var i = 0u; i < taps; i++) {
+        let tap = uv + vogel(i, taps, rotation) * radius * uv_per_metre;
+        visibility += textureSampleCompareLevel(shadow_map, shadow_sampler, tap, layer_index, clip.z - bias);
+    }
+    return visibility / f32(taps);
+}
+
+fn sun_shadow(position: vec3<f32>, normal: vec3<f32>, cos_light: f32, pixel: vec2<f32>) -> f32 {
     if frame.shadow_options.w < 0.5 {
         return 1.0;
     }
-
-    // Scale receiver offsets with the fitted shadow projection, including during zoom.
-    let slope = sqrt(max(1.0 - cos_light * cos_light, 0.0));
-    let world_texel = frame.shadow_options.x;
-    let normal_offset = world_texel * mix(0.25, 1.15, slope);
-    let clip = frame.light_view_projection * vec4<f32>(position + normal * normal_offset, 1.0);
-    let uv = clip.xy * vec2<f32>(0.5, -0.5) + 0.5;
-    let edge = min(uv, 1.0 - uv);
-    if any(edge <= vec2<f32>(0.0)) || clip.z <= 0.0 || clip.z >= 1.0 {
+    let depth = -(frame.view * vec4<f32>(position, 1.0)).z;
+    let fade = 1.0 - smoothstep(frame.shadow_range.x, frame.shadow_range.y, depth);
+    if fade <= 0.0 {
         return 1.0;
     }
-
-    let dimensions = vec2<f32>(textureDimensions(shadow_map));
-    let radius = max(frame.shadow_options.y, 0.0);
-    let step = radius / dimensions;
-    let depth_bias = world_texel * frame.shadow_options.z * mix(0.18, 0.65, slope);
-    let reference = clip.z - depth_bias;
-    // A separable tent gives more weight to the contact shadow under the center tap.
-    var visibility = 0.0;
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            let tap = uv + vec2<f32>(f32(x), f32(y)) * step;
-            let weight = f32((2 - abs(x)) * (2 - abs(y)));
-            visibility += weight * textureSampleCompareLevel(shadow_map, shadow_sampler, tap, reference);
+    let sin_light = sqrt(max(1.0 - cos_light * cos_light, 0.0));
+    let tan_light = sin_light / max(cos_light, 0.05);
+    let rotation = interleaved_noise(pixel) * 2.0 * PI;
+    let count = u32(frame.shadow_options.x);
+    let margin = 0.02;
+    let band = frame.shadow_range.z;
+    for (var layer = 0u; layer < count; layer++) {
+        let clip = frame.cascades[layer] * vec4<f32>(position, 1.0);
+        let uv = clip.xy * vec2<f32>(0.5, -0.5) + 0.5;
+        let edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+        if edge > margin && clip.z < 1.0 {
+            var visibility = cascade_visibility(layer, position, normal, sin_light, tan_light, rotation);
+            if edge < margin + band && layer + 1u < count {
+                let next = cascade_visibility(layer + 1u, position, normal, sin_light, tan_light, rotation);
+                visibility = mix(next, visibility, smoothstep(margin, margin + band, edge));
+            }
+            return mix(1.0, visibility, fade);
         }
     }
-    let edge_texels = edge * dimensions;
-    let edge_fade = smoothstep(radius + 0.5, radius + 5.0, min(edge_texels.x, edge_texels.y));
-    return mix(1.0, visibility / 16.0, edge_fade);
+    return 1.0;
 }
 
 fn srgb_to_linear(srgb: vec3<f32>) -> vec3<f32> {
@@ -128,14 +227,42 @@ fn fresnel(cos_angle: f32, base_reflectance: vec3<f32>) -> vec3<f32> {
 }
 
 fn sun_color() -> vec3<f32> {
-    let daylight = smoothstep(0.05, 0.8, frame.sun.y);
-    return mix(vec3<f32>(1.0, 0.58, 0.29), vec3<f32>(1.0, 0.88, 0.73), daylight);
+    return frame.sun_color.rgb;
+}
+
+// Panorama lookups rotate the direction into the image's frame.
+fn panorama_uv(direction: vec3<f32>) -> vec2<f32> {
+    let theta = atan2(direction.z, direction.x) + frame.atmosphere.w;
+    return vec2<f32>(theta / (2.0 * PI) + 0.5, acos(clamp(direction.y, -1.0, 1.0)) / PI);
 }
 
 fn panorama(direction: vec3<f32>, mip: f32) -> vec3<f32> {
-    let theta = atan2(direction.z, direction.x) + frame.atmosphere.w;
-    let uv = vec2<f32>(theta / (2.0 * PI) + 0.5, acos(clamp(direction.y, -1.0, 1.0)) / PI);
-    return textureSampleLevel(photo_sky, photo_sampler, uv, mip).rgb;
+    return textureSampleLevel(photo_sky, photo_sampler, panorama_uv(direction), mip).rgb;
+}
+
+fn prefiltered_specular(direction: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let levels = f32(textureNumLevels(specular_map) - 1u);
+    return textureSampleLevel(specular_map, photo_sampler, panorama_uv(direction), roughness * levels).rgb;
+}
+
+fn ambient_sh(direction: vec3<f32>) -> vec3<f32> {
+    // Coefficients are already convolved with the clamped cosine and divided by pi.
+    var d = direction;
+    if frame.sun_color.w > 0.5 && frame.sun_color.w < 1.5 {
+        let angle = frame.atmosphere.w;
+        d = vec3<f32>(
+            direction.x * cos(angle) - direction.z * sin(angle),
+            direction.y,
+            direction.x * sin(angle) + direction.z * cos(angle),
+        );
+    }
+    let sh = frame.ambient_sh;
+    let result = sh[0].rgb * 0.282095
+        + sh[1].rgb * (0.488603 * d.y) + sh[2].rgb * (0.488603 * d.z) + sh[3].rgb * (0.488603 * d.x)
+        + sh[4].rgb * (1.092548 * d.x * d.y) + sh[5].rgb * (1.092548 * d.y * d.z)
+        + sh[6].rgb * (0.315392 * (3.0 * d.z * d.z - 1.0))
+        + sh[7].rgb * (1.092548 * d.x * d.z) + sh[8].rgb * (0.546274 * (d.x * d.x - d.y * d.y));
+    return max(result, vec3<f32>(0.0));
 }
 
 fn surface_normal(input: Surface, geometry_normal: vec3<f32>) -> vec4<f32> {
@@ -198,6 +325,8 @@ fn indirect_light(
     cos_view: f32,
     roughness: f32,
     up: f32,
+    diffuse_occlusion: f32,
+    specular_occlusion: f32,
 ) -> vec3<f32> {
     // The Lazarov/Karis split-sum fit approximates the integrated GGX lobe.
     let lobe = vec4<f32>(1.0, 0.0425, 1.04, -0.04)
@@ -214,12 +343,25 @@ fn indirect_light(
     var diffuse_sky = mix(vec3<f32>(0.12, 0.13, 0.15), vec3<f32>(0.48, 0.59, 0.65), up);
     let broad_sky = vec3<f32>(0.18, 0.24, 0.29);
     var specular_sky = mix(2.4 * sky_radiance(direction, sky_blur) + 0.045, broad_sky, sky_blur);
-    if frame.atmosphere.z > 0.5 {
-        let upper = panorama(vec3<f32>(0.0, 1.0, 0.0), 8.5);
-        diffuse_sky = 0.13 + 0.55 * clamp(mix(panorama(normal, 8.0), upper, 0.55), vec3<f32>(0.0), vec3<f32>(2.0));
-        specular_sky = 0.82 * clamp(panorama(direction, sky_blur * 8.0), vec3<f32>(0.0), vec3<f32>(3.0));
+    let source = frame.sun_color.w;
+    if source > 0.5 && source < 1.5 {
+        diffuse_sky = ambient_sh(normal);
+        specular_sky = min(prefiltered_specular(direction, roughness), vec3<f32>(16.0)) * frame.effects.y;
+    } else if source >= 1.5 {
+        diffuse_sky = ambient_sh(normal);
+        specular_sky = mix(ambient_sh(direction) * 1.6, diffuse_sky, sky_blur);
     }
-    return diffuse * (1.0 - specular) * diffuse_sky + specular * specular_sky;
+    // Scale built-in lighting relative to the default daylight sun. Keep a small
+    // skylight floor at night. A sky module supplies its own absolute irradiance.
+    if source < 1.5 {
+        let daylight = max(frame.sun.y, 0.0) / 0.766;
+        let tint = sun_color() / vec3<f32>(1.0, 0.88, 0.73);
+        let gain = 0.08 + 0.92 * daylight * (frame.sun.w / 3.2) * tint;
+        diffuse_sky *= gain;
+        specular_sky *= gain;
+    }
+    return diffuse * (1.0 - specular) * diffuse_sky * diffuse_occlusion
+        + specular * specular_sky * specular_occlusion;
 }
 
 @fragment
@@ -262,6 +404,15 @@ fn mesh_fs(input: Surface) -> @location(0) vec4<f32> {
     if material.w >= 0.0 && texel.a < material.w {
         discard;
     }
+
+    var screen_ao = 1.0;
+    var contact = 1.0;
+    if frame.effects.x > 0.5 {
+        let screen = textureLoad(screen_lighting, vec2<i32>(input.clip.xy), 0).rg;
+        screen_ao = screen.r;
+        contact = screen.g;
+    }
+
     var direct = vec3<f32>(0.0);
     if cos_light > 0.0 && frame.sun.w > 0.0 {
         let reflectance = fresnel(view_half, base_reflectance);
@@ -277,15 +428,25 @@ fn mesh_fs(input: Surface) -> @location(0) vec4<f32> {
         let incoming = 1.0 + (edge_scatter - 1.0) * fifth_power(1.0 - cos_light);
         let outgoing = 1.0 + (edge_scatter - 1.0) * fifth_power(1.0 - cos_view);
         let diffuse = (1.0 - reflectance) * diffuse_color * (incoming * outgoing / PI);
+        let shadowed = sun_shadow(
+            input.position, geometry_normal, max(dot(geometry_normal, light), 0.0), input.clip.xy,
+        );
         direct = (diffuse + reflectance * distribution * visibility) * cos_light
-            * sun_color() * frame.sun.w * shadow(input.position, geometry_normal, max(dot(geometry_normal, light), 0.0));
+            * sun_color() * frame.sun.w * shadowed * contact;
     }
 
+    // Lagarde & de Rousiers 2014 specular occlusion derived from ambient occlusion.
+    let diffuse_occlusion = occlusion * screen_ao;
+    let specular_occlusion = clamp(
+        pow(cos_view + diffuse_occlusion, exp2(-16.0 * filtered_roughness - 1.0)) - 1.0 + diffuse_occlusion,
+        0.0,
+        1.0,
+    );
     let reflected = reflect(-view, normal);
     let indirect = indirect_light(
         reflected, normal, diffuse_color, base_reflectance, cos_view, filtered_roughness,
-        normal.y * 0.5 + 0.5,
-    ) * occlusion;
+        normal.y * 0.5 + 0.5, diffuse_occlusion, specular_occlusion,
+    );
     let edge = (1.0 - cos_view) * (1.0 - cos_view) * (1.0 - cos_view);
     let selection = input.roughness_selected.y * (0.018 + 0.17 * edge)
         * vec3<f32>(0.27, 0.96, 0.49);

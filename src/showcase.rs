@@ -56,6 +56,7 @@ pub fn build(asset_root: &Path) -> Result<(Scene, Vec<Asset>)> {
             azimuth: 156.0,
             elevation: 41.0,
             intensity: 2.68,
+            ..Default::default()
         },
         atmosphere: Atmosphere {
             fog_density: 0.014,

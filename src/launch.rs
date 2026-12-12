@@ -2,9 +2,9 @@ use std::path::PathBuf;
 
 use glam::Vec3;
 
-use crate::graphics::Settings;
+use crate::graphics::{Quality, Settings};
 
-pub const USAGE: &str = "Usage: framework3d [--scene FILE.fw3d | --demo | --showcase | --stress] [--play] [--view EX,EY,EZ,TX,TY,TZ] [--capture OUT.png [--capture-size WxH] [--frames N]] [--benchmark] [--compact] [--scale 50..100] [--no-visibility]";
+pub const USAGE: &str = "Usage: framework3d [--scene FILE.fw3d | --demo | --showcase | --stress] [--play] [--view EX,EY,EZ,TX,TY,TZ] [--capture OUT.png [--capture-size WxH] [--frames N]] [--benchmark] [--compact] [--scale 50..100] [--no-visibility] [--quality low|medium|high|ultra|cinematic]";
 
 /// Renders the viewport offscreen at a fixed size, writes a PNG and exits.
 pub struct Capture {
@@ -59,6 +59,7 @@ impl Launch {
                     launch.settings.culling = false;
                     launch.settings.lod = false;
                 }
+                "--quality" => launch.settings.apply(Quality::parse(&args.next()?)?),
                 "--scale" => {
                     let percent = args.next()?.parse::<u32>().ok()?;
                     if !(50..=100).contains(&percent) {
@@ -136,6 +137,20 @@ mod tests {
         assert!(parse("--benchmark --stress --showcase").is_none());
         assert!(parse("--benchmark --scale 20").is_none());
         assert!(parse("--bogus").is_none());
+    }
+
+    #[test]
+    fn quality_presets_keep_viewport_overrides() {
+        let launch = parse("--no-visibility --scale 80 --quality ultra").unwrap();
+        assert_eq!(launch.settings.tier(), Some(Quality::Ultra));
+        assert!(!launch.settings.culling && !launch.settings.lod);
+        assert!((launch.settings.resolution - 0.8).abs() < 1e-6);
+        assert_eq!(
+            parse("--quality LOW").unwrap().settings.quality,
+            Quality::Low
+        );
+        assert!(parse("--quality epic").is_none());
+        assert!(parse("--quality").is_none());
     }
 
     #[test]

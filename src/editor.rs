@@ -12,7 +12,7 @@ use crate::{
     components,
     geometry::MeshKind,
     gizmo::Mode,
-    graphics::{AntiAliasing, Settings},
+    graphics::Settings,
     history::History,
     performance::Metrics,
     project::Action,
@@ -240,6 +240,7 @@ impl Editor {
                         let before = scene.atmosphere;
                         inspect_atmosphere(ui, &mut scene.atmosphere, tools.has_environment);
                         edited |= before != scene.atmosphere;
+                        edited |= crate::post::post_ui(ui, &mut scene.post);
                     });
             });
 
@@ -580,66 +581,7 @@ fn edit_menu(ui: &mut Ui, has_selection: bool, history: &History) -> Option<Edit
 }
 
 fn graphics_menu(ui: &mut Ui, graphics: &mut Settings, metrics: &Metrics<'_>) {
-    ui.set_min_width(296.0);
-    ui.label(RichText::new("Anti-aliasing").strong());
-    ui.horizontal(|ui| {
-        for aa in [
-            AntiAliasing::Off,
-            AntiAliasing::Fxaa,
-            AntiAliasing::Msaa,
-            AntiAliasing::Hybrid,
-        ] {
-            ui.selectable_value(&mut graphics.aa, aa, aa.label());
-        }
-    });
-    ui.separator();
-    ui.checkbox(&mut graphics.shadows, "Directional shadows");
-    ui.add_enabled_ui(graphics.shadows, |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Shadow map");
-            ui.selectable_value(&mut graphics.shadow_size, 1024, "1024");
-            ui.selectable_value(&mut graphics.shadow_size, 2048, "2048");
-            ui.selectable_value(&mut graphics.shadow_size, 4096, "4096");
-        });
-        ui.add(egui::Slider::new(&mut graphics.shadow_softness, 0.6..=3.0).text("Softness"));
-    });
-    ui.separator();
-    ui.checkbox(&mut graphics.culling, "Frustum culling");
-    ui.checkbox(&mut graphics.lod, "Distance LOD");
-    ui.separator();
-    ui.checkbox(&mut graphics.adaptive, "Dynamic resolution");
-    let mut percent = graphics.resolution * 100.0;
-    let label = if graphics.adaptive {
-        "Maximum scale"
-    } else {
-        "Render scale"
-    };
-    if ui
-        .add(
-            egui::Slider::new(&mut percent, 50.0..=100.0)
-                .step_by(5.0)
-                .suffix("%")
-                .text(label),
-        )
-        .changed()
-    {
-        graphics.resolution = percent / 100.0;
-    }
-    if graphics.adaptive {
-        ui.add(
-            egui::Slider::new(&mut graphics.target_fps, 30.0..=360.0)
-                .step_by(5.0)
-                .suffix(" FPS")
-                .text("Target"),
-        );
-        let source = if metrics.gpu_ms.is_some() {
-            "GPU viewport timing"
-        } else {
-            "Editor frame timing"
-        };
-        ui.label(RichText::new(source).small().color(MUTED));
-    }
-    ui.separator();
+    crate::graphics::settings_ui(ui, graphics, metrics.gpu_ms.is_some());
     let RenderSummary {
         dimensions,
         geometry,
