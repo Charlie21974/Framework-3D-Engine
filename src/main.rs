@@ -260,59 +260,46 @@ impl FrameworkEngine {
             && !launch.stress
             && launch.scene.is_none()
             && app.asset_pack.is_some();
-        if (launch.showcase || default_scene)
-            && let Err(error) = app.open_showcase(&cc.egui_ctx)
-        {
-            if launch.showcase {
-                return Err(error);
-            }
+        // opt/threads: defer launch overrides until scene installation.
+        let startup = project::Startup {
+            view: launch.view,
+            play: launch.play,
+            library: ui_args.library,
+            required: launch.showcase || launch.scene.is_some(),
+        };
+        if startup.required || default_scene {
             app.project
-                .error(format!("Woodland showcase unavailable: {error}"));
+                .open_scene(launch.scene, app.asset_pack.as_deref(), Some(startup))?;
+        } else {
+            app.finish_startup(startup);
         }
-        if let Some(path) = launch.scene {
-            let (scene, assets) = storage::load(&path)
-                .map_err(|error| format!("Could not open {}: {error}", path.display()))?;
-            if !assets
-                .iter()
-                .all(|asset| app.renderer.supports_asset(asset))
-            {
-                return Err("An embedded model exceeds this GPU's buffer limit.".into());
-            }
-            if scene.atmosphere.environment {
-                // A missing panorama falls back to the procedural sky.
-                if scene.hdri.is_some() {
-                    app.load_sky(scene.hdri.as_ref())?;
-                } else {
-                    let _ = app.load_sky(None);
-                }
-            }
-            app.replace_scene(&cc.egui_ctx, scene, Some(path), assets);
-        }
-        // Capture and benchmark override for reproducible comparisons.
-        if (app.capture.is_some() || app.benchmark.is_some())
+        Ok(app)
+    }
+
+    fn finish_startup(&mut self, startup: project::Startup) {
+        if (self.capture.is_some() || self.benchmark.is_some())
             && std::env::var("FRAMEWORK_PHYSICAL_SKY").as_deref() == Ok("1")
         {
-            app.scene.sky.enabled = true;
+            self.scene.sky.enabled = true;
         }
-        if let Some((eye, target)) = launch.view {
-            app.camera = Camera::look_at(eye, target);
+        if let Some((eye, target)) = startup.view {
+            self.camera = Camera::look_at(eye, target);
         }
-        if ui_args.library {
-            app.browser.show_library();
+        if startup.library {
+            self.browser.show_library();
         }
-        if app.ui_capture.is_some() {
-            // Show the Inspector and selection overlay in the screenshot.
-            app.selection = app
+        if self.ui_capture.is_some() {
+            self.selection = self
                 .scene
                 .entities
                 .iter()
                 .find(|entity| entity.mesh.is_some())
                 .map(|entity| entity.id);
         }
-        if launch.play {
-            app.play_command(PlayCommand::Play);
+        // opt/threads: Play starts only after the launch scene is installed.
+        if startup.play {
+            self.play_command(PlayCommand::Play);
         }
-        Ok(app)
     }
 
     fn play_command(&mut self, command: PlayCommand) {
@@ -567,7 +554,12 @@ impl FrameworkEngine {
                     next,
                     name,
                 )?,
-                None => lib.load_model(&source.id, &options, next)?,
+                // opt/threads: decode library models off the UI thread.
+                None => {
+                    self.project
+                        .load_model(lib, &entry.name, source.id, options, next)?;
+                    return Ok(());
+                }
             };
             if !self.renderer.supports_asset(&asset) {
                 return Err("Library asset exceeds this GPU's buffer limit.".into());
@@ -621,6 +613,38 @@ impl FrameworkEngine {
                 .project
                 .error("The model exceeds this GPU's buffer limit."),
             Err(error) => self.project.error(error),
+        }
+    }
+
+    // opt/threads: install on the editor thread, then reuse the single history commit.
+    fn poll_placement(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.project.placement else {
+            return;
+        };
+        egui::Area::new("model_loading".into())
+            .anchor(egui::Align2::CENTER_TOP, [0., 36.])
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(&job.label);
+                });
+            });
+        if self.runtime.is_running() || self.project.pending.is_some() || self.stroke.is_some() {
+            return;
+        }
+        let Some(result) = self.project.poll_placement() else {
+            return;
+        };
+        match result {
+            Ok(asset) if self.renderer.supports_asset(&asset) => {
+                let id = asset.id;
+                self.register_asset(&asset);
+                self.project.assets.push(asset);
+                self.place_asset(id);
+            }
+            Ok(_) => self
+                .project
+                .error("Library asset exceeds this GPU's buffer limit."),
+            Err(error) => self.project.error(format!("Library: {error}")),
         }
     }
 
@@ -933,24 +957,58 @@ impl FrameworkEngine {
         }
     }
 
-    fn open_showcase(
-        &mut self,
-        ctx: &egui::Context,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let root = self
-            .asset_pack
-            .as_deref()
-            .ok_or("The woodland item pack directory is missing.")?;
-        let (scene, assets) = showcase::build(root)?;
-        if !assets
-            .iter()
-            .all(|asset| self.renderer.supports_asset(asset))
-        {
-            return Err("A woodland model exceeds this GPU's resource limits.".into());
+    // opt/threads: keep the current document intact until the complete scene is ready.
+    fn loading_scene(&mut self, ctx: &egui::Context) -> bool {
+        let Some(opening) = &self.project.opening else {
+            return false;
+        };
+        if self.project.dirty && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.project.opening = None;
+            self.project.pending = Some(Action::Close);
+            return false;
         }
-        self.load_sky(None)?;
-        self.replace_scene(ctx, scene, None, assets);
-        Ok(())
+        let Some(result) = opening.job.poll() else {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.label(&opening.job.label);
+                });
+            });
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            return true;
+        };
+        let opening = self.project.opening.take().unwrap();
+        let installed = result.and_then(|(scene, assets)| {
+            if !assets
+                .iter()
+                .all(|asset| self.renderer.supports_asset(asset))
+            {
+                return Err("A model exceeds this GPU's resource limits.".into());
+            }
+            if scene.atmosphere.environment {
+                let sky = self.load_sky(scene.hdri.as_ref());
+                if opening.path.is_none() || scene.hdri.is_some() {
+                    sky.map_err(|error| error.to_string())?;
+                }
+            }
+            let name = opening.path.as_deref().map(display_name);
+            self.replace_scene(ctx, scene, opening.path, assets);
+            if let Some(name) = name {
+                self.project.notice = Some((format!("Opened {name}"), false));
+            }
+            Ok(())
+        });
+        if let Err(error) = installed {
+            if opening.startup.as_ref().is_some_and(|s| s.required) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            self.project.error(error);
+        }
+        if let Some(startup) = opening.startup {
+            self.finish_startup(startup);
+        }
+        false
     }
 
     fn execute(&mut self, action: Action, ctx: &egui::Context, frame: &eframe::Frame) {
@@ -959,30 +1017,21 @@ impl FrameworkEngine {
         match action {
             Action::New => self.replace_scene(ctx, Scene::empty(), None, Vec::new()),
             Action::Demo => self.replace_scene(ctx, Scene::demo(), None, Vec::new()),
-            Action::Showcase => {
-                if let Err(error) = self.open_showcase(ctx) {
-                    self.project
-                        .error(format!("Could not open woodland showcase: {error}"));
-                }
-            }
-            Action::Open => {
-                let path = self.project.open_dialog(frame).pick_file();
-                if let Some(path) = path {
-                    match storage::load(&path) {
-                        Ok((scene, assets))
-                            if assets
-                                .iter()
-                                .all(|asset| self.renderer.supports_asset(asset)) =>
-                        {
-                            let name = display_name(&path);
-                            self.replace_scene(ctx, scene, Some(path), assets);
-                            self.project.notice = Some((format!("Opened {name}"), false));
-                        }
-                        Ok(_) => self
-                            .project
-                            .error("An embedded model exceeds this GPU's buffer limit."),
-                        Err(error) => self.project.error(format!("Could not open scene: {error}")),
-                    }
+            // opt/threads: file and showcase loading share the same polling path.
+            Action::Showcase | Action::Open => {
+                let path = if matches!(action, Action::Open) {
+                    let Some(path) = self.project.open_dialog(frame).pick_file() else {
+                        return;
+                    };
+                    Some(path)
+                } else {
+                    None
+                };
+                if let Err(error) = self
+                    .project
+                    .open_scene(path, self.asset_pack.as_deref(), None)
+                {
+                    self.project.error(error);
                 }
             }
             Action::Save | Action::SaveAs => {
@@ -1219,6 +1268,11 @@ impl FrameworkEngine {
 
 impl eframe::App for FrameworkEngine {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // opt/threads: poll scene and library workers.
+        if self.loading_scene(ctx) {
+            return;
+        }
+        self.poll_placement(ctx);
         let now = Instant::now();
         if ctx.input(|i| {
             !i.pointer.primary_down() || i.pointer.button_released(PointerButton::Primary)
@@ -1244,6 +1298,8 @@ impl eframe::App for FrameworkEngine {
             self.renderer.gpu_time(),
         );
         let has_environment = self.asset_pack.is_some() || self.scene.hdri.is_some();
+        // opt/threads: UI timing
+        let ui_start = Instant::now();
         let mut viewport = self.editor.draw(
             ctx,
             &mut self.scene,
@@ -1311,6 +1367,8 @@ impl eframe::App for FrameworkEngine {
                 ],
             },
         );
+        // opt/threads: UI timing
+        performance::begin_frame(ui_start.elapsed());
         if !self.runtime.is_running() {
             self.apply_terrain_request();
         } else {
@@ -1366,7 +1424,10 @@ impl eframe::App for FrameworkEngine {
             if self.benchmark.is_none() && self.capture.is_none() && !modal_open {
                 self.navigate(ctx, &viewport, aspect);
             }
+            // opt/threads: terrain timing
+            let terrain_start = Instant::now();
             self.sync_terrain();
+            performance::record(performance::Stage::Terrain, terrain_start.elapsed());
             self.tick(ctx, now);
             if ctx.will_discard() {
                 return;
@@ -1447,6 +1508,8 @@ impl eframe::App for FrameworkEngine {
                     radius,
                 ));
             }
+            // opt/threads: renderer timing
+            let render_start = Instant::now();
             self.renderer.render(View {
                 vegetation: VegetationFrame {
                     settings,
@@ -1464,6 +1527,8 @@ impl eframe::App for FrameworkEngine {
                 selected: self.selection,
                 settings: self.graphics,
             });
+            // opt/threads: renderer timing
+            performance::record(performance::Stage::Renderer, render_start.elapsed());
             if let Some(capture) = &self.capture {
                 self.captured_frames += 1;
                 if self.captured_frames >= capture.frames {

@@ -314,7 +314,19 @@ impl Runtime {
             log: &mut self.log,
         };
         for system in &mut self.systems {
+            use crate::performance::{self, Stage};
+            let start = std::time::Instant::now();
             system.update(&mut frame);
+            let elapsed = start.elapsed();
+            let stage = match system.name() {
+                "Scripts" | "Script event cursor" => Stage::Scripts,
+                "Behaviours" => Stage::Behaviours,
+                "Animation" => Stage::Animation,
+                "Audio" => Stage::Audio,
+                "Physics" => Stage::Physics,
+                _ => continue,
+            };
+            performance::record(stage, elapsed);
         }
     }
 }

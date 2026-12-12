@@ -1,4 +1,4 @@
-use super::{Bounds, GpuMesh, MeshBuffers, Renderer, wgpu};
+use super::{GpuMesh, MeshBuffers, Renderer, wgpu};
 use crate::animation::system::SkinnedPart;
 
 impl Renderer {
@@ -19,7 +19,7 @@ impl Renderer {
             self.clear_skinned();
         }
         for part in parts {
-            let Some(bounds) = Bounds::from_mesh(&part.mesh) else {
+            let Some(bounds) = part.bounds else {
                 continue;
             };
             let bytes = bytemuck::cast_slice(&part.mesh.vertices);
