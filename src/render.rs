@@ -567,6 +567,7 @@ impl Renderer {
         let instance_buffer = create_instance_buffer(device, instance_capacity);
         let vegetation = crate::vegetation::gpu::VegetationRenderer::new(
             device,
+            &caster_layout,
             &frame_layout,
             &lighting_layout,
             &environment.layout,
@@ -1082,6 +1083,9 @@ impl Renderer {
             &mut encoder,
             &mut stamps,
             &crate::vegetation::gpu::VegetationView {
+                cascades: shadow_frame
+                    .as_ref()
+                    .map_or(&[], |frame| frame.cascades.as_slice()),
                 scene: view.scene,
                 view_projection: view.view_projection,
                 eye: view.eye,
@@ -1128,6 +1132,12 @@ impl Renderer {
                     );
                     extras.draw_caster(&mut pass, index);
                 }
+                pass.set_bind_group(
+                    0,
+                    &self.caster_group,
+                    &[(index as u64 * CASTER_STRIDE) as u32],
+                );
+                self.vegetation.draw_shadow(&mut pass, index);
             }
         }
 

@@ -1264,7 +1264,7 @@ fn vegetation_schema() -> Value {
         json!({
         "wind":object(json!({"speed":{"type":"number"},"direction_deg":{"type":"number"},"gustiness":{"type":"number"},"turbulence":{"type":"number"}}),&[]),
         "grass":{"type":["object","null"],"description":"Partial GrassStyle, including placement.density, height [min,max], width, stiffness and colors."},
-        "scatter":{"type":"array","maxItems":3,"items":{"type":"object","required":["kind"],"properties":{"kind":{"enum":["Fern","Flower","Bush"]},"name":{"type":"string"},"placement":{"type":"object"},"scale":{"type":"array"},"color":{"type":"array"},"stiffness":{"type":"number"}},"additionalProperties":false}}
+        "scatter":{"type":"array","maxItems":3,"items":{"type":"object","required":["kind"],"properties":{"kind":{"enum":["Fern","Flower","Bush"]},"name":{"type":"string"},"placement":{"type":"object"},"scale":{"type":"array"},"models":{"description":"Omit or null for kind defaults, [] for procedural shapes, or list plant library IDs.","type":["array","null"],"maxItems":8,"items":{"type":"string","pattern":"^[a-z0-9_]+$"}},"tint":{"description":"Linear model albedo multiplier, default white","type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":0}},"color":{"type":"array"},"stiffness":{"type":"number"}},"additionalProperties":false}}
         }),
         &[],
     )

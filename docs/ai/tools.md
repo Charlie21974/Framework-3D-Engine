@@ -986,6 +986,18 @@ Edit the scene environment. Use generate.operation=create for a 64 m grass terra
                   "Bush"
                 ]
               },
+              "models": {
+                "description": "Omit or null for kind defaults, [] for procedural shapes, or list plant library IDs.",
+                "items": {
+                  "pattern": "^[a-z0-9_]+$",
+                  "type": "string"
+                },
+                "maxItems": 8,
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
               "name": {
                 "type": "string"
               },
@@ -997,6 +1009,16 @@ Edit the scene environment. Use generate.operation=create for a 64 m grass terra
               },
               "stiffness": {
                 "type": "number"
+              },
+              "tint": {
+                "description": "Linear model albedo multiplier, default white",
+                "items": {
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
               }
             },
             "required": [

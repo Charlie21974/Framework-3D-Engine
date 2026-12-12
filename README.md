@@ -52,6 +52,7 @@ framework3d docs [--project DIR] [--check]
 | --- | --- |
 | Editor | [Panels, layouts and shortcuts](docs/editor.md) |
 | Rendering | [Graphics and captures](docs/rendering.md) |
+| Vegetation | [Terrain, grass and plant scatter](docs/vegetation.md) |
 | Sky | [Atmosphere and time of day](docs/sky.md) |
 | Physics | [Components and simulation](docs/physics.md) |
 | Audio | [Sources and mixer](docs/audio.md) |

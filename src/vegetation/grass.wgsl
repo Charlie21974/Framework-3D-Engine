@@ -72,62 +72,6 @@ fn hidden_plant() -> Plant {
         vec3<f32>(0.0), vec2<f32>(0.0), vec3<f32>(0.0), 0u);
 }
 
-fn terrain_mask(p: vec2<f32>) -> vec4<f32> {
-    let uv = ((p - veg.terrain.xy) / veg.terrain.zw + 0.5) / veg.terrain_size.xy;
-    return textureSampleLevel(mask_map, veg_sampler, uv, 0.0);
-}
-
-fn inside_terrain(p: vec2<f32>) -> bool {
-    let local = p - veg.terrain.xy;
-    return all(local >= vec2<f32>(0.0)) && all(local <= veg.terrain_size.zw);
-}
-
-// Tip offset from the interaction field, as a fraction of plant height.
-fn field_offset(p: vec2<f32>) -> vec2<f32> {
-    if veg.field.w < 0.5 {
-        return vec2<f32>(0.0);
-    }
-    let uv = (p - veg.field.xy) / (veg.field.z * veg.counts.y);
-    if any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0)) {
-        return vec2<f32>(0.0);
-    }
-    let edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
-    return textureSampleLevel(field_map, veg_sampler, uv, 0.0).xy * smoothstep(0.0, 0.05, edge);
-}
-
-// Mirrors `keep` and `widen` in `vegetation/mod.rs`.
-fn keep_fraction(distance: f32, near: f32, far: f32) -> f32 {
-    let n = max(near, 0.1);
-    let falloff = pow(n / max(distance, n), 1.5);
-    return falloff * (1.0 - smoothstep(far * 0.75, far, distance));
-}
-
-fn widen(distance: f32, near: f32) -> f32 {
-    let n = max(near, 0.1);
-    return min(pow(max(distance, n) / n, 0.75), 3.0);
-}
-
-struct Random {
-    state: u32,
-};
-
-fn next_unit(random: ptr<function, Random>) -> f32 {
-    (*random).state = noise_hash((*random).state + 0x9e3779b9u);
-    return noise_unit((*random).state);
-}
-
-// Instance presence after distance thinning and the density mask; 0 means hidden.
-fn presence(index: u32, per_tile: f32, distance: f32, near: f32, far: f32, mask: f32, threshold: f32) -> f32 {
-    let kept = keep_fraction(distance, near, far);
-    if kept <= 0.0 {
-        return 0.0;
-    }
-    let fraction = (f32(index) + 0.5) / per_tile;
-    let thinning = 1.0 - smoothstep(kept * 0.8, kept, fraction);
-    let masked = smoothstep(threshold, threshold + 0.12, mask);
-    return thinning * masked;
-}
-
 fn bezier(p0: vec3<f32>, p1: vec3<f32>, p2: vec3<f32>, t: f32) -> vec3<f32> {
     let s = 1.0 - t;
     return s * s * p0 + 2.0 * s * t * p1 + t * t * p2;
@@ -335,30 +279,15 @@ fn bush_shape(local: u32, seed: u32) -> Shape {
 fn scatter_vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Plant {
     let layer = min(vertex >> 12u, 2u);
     let local = vertex & 4095u;
-    let tile = instance >> 16u;
-    let index = instance & 0xffffu;
+    let plant = scatter_placement(instance, layer);
+    if plant.scale == 0.0 { return hidden_plant(); }
     let settings = veg.scatter[layer];
-    let tiles_x = max(u32(settings.tile.w), 1u);
-    let cell = vec2<f32>(f32(tile % tiles_x), f32(tile / tiles_x));
-    let seed = u32(settings.color.w);
-    let instance_seed = noise_hash(tile * 0x9e3779b1u ^ noise_hash(index ^ seed));
-    var random = Random(instance_seed);
-    let root_xz = settings.tile.xy + (cell + vec2<f32>(next_unit(&random), next_unit(&random))) * settings.tile.z;
-    if !inside_terrain(root_xz) {
-        return hidden_plant();
-    }
-    let root = vec3<f32>(root_xz.x, terrain_height(root_xz) - 0.02, root_xz.y);
-    let eye_distance = length(frame.eye.xyz - root);
-    let mask = terrain_mask(root_xz)[layer + 1u];
-    let threshold = next_unit(&random) * 0.88;
-    let alive = presence(index, settings.shape.z, eye_distance, settings.lod.y, settings.lod.z, mask, threshold);
-    if alive <= 0.02 {
-        return hidden_plant();
-    }
-    let scale = mix(settings.shape.x, settings.shape.y, next_unit(&random)) * mix(0.6, 1.0, mask)
-        * mix(0.3, 1.0, alive);
-    let yaw = next_unit(&random) * TAU;
-    let tint = mix(0.8, 1.15, next_unit(&random));
+    let instance_seed = plant.seed;
+    let root = plant.root;
+    let root_xz = root.xz;
+    let yaw = plant.yaw;
+    let tint = plant.tint;
+    let scale = plant.scale;
     let kind = u32(settings.shape.w);
 
     var shape: Shape;
@@ -549,6 +478,10 @@ fn plant_fs(input: Plant, @builtin(front_facing) front: bool) -> @location(0) ve
         // Flower centers.
         color = mix(vec3<f32>(0.62, 0.42, 0.04), color, smoothstep(0.18, 0.3, length(input.uv)));
     }
+    return shade_plant(input, front, color, 0.5);
+}
+
+fn shade_plant(input: Plant, front: bool, color: vec3<f32>, roughness: f32) -> vec4<f32> {
     var blade = normalize(input.normal);
     if !front {
         blade = -blade;
@@ -568,7 +501,7 @@ fn plant_fs(input: Plant, @builtin(front_facing) front: bool) -> @location(0) ve
         let wrapped = max((cos_light + 0.3) / 1.3, 0.0);
         let behind = pow(clamp(dot(-view, light), 0.0, 1.0), 4.0) * 0.8 + max(-dot(blade, light), 0.0) * 0.35;
         let halfway = normalize(view + light);
-        let gloss = pow(max(dot(normal, halfway), 0.0), 28.0) * 0.05 * max(cos_light, 0.0);
+        let gloss = pow(max(dot(normal, halfway), 0.0), mix(48.0, 8.0, roughness)) * (0.09 - 0.08 * roughness) * max(cos_light, 0.0);
         direct = (color * (wrapped + behind * translucency) / PI + vec3<f32>(gloss))
             * sun_color() * frame.sun.w * mix(0.4, 1.0, occlusion);
         direct *= plant_visibility(input.position);
