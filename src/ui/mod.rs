@@ -36,10 +36,6 @@ pub struct Extension<'a> {
 }
 
 impl<'a> Extension<'a> {
-    #[allow(
-        dead_code,
-        reason = "called by main.rs once subsystem panels are merged"
-    )]
     pub fn new(
         key: &'static str,
         title: &'static str,

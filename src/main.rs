@@ -4,6 +4,7 @@
 )]
 mod asset_browser;
 mod assets;
+mod audio;
 mod behaviours;
 mod camera;
 mod components;
@@ -117,6 +118,7 @@ struct FrameworkEngine {
     last_tick: Option<Instant>,
     ui_capture: Option<PathBuf>,
     ui_frames: u32,
+    audio: audio::AudioMixer,
 }
 
 impl FrameworkEngine {
@@ -140,6 +142,7 @@ impl FrameworkEngine {
         }
         let camera = Camera::default();
         let mut renderer = Renderer::new(state, &geometry);
+        let audio = audio::AudioMixer::with_default_device();
         let viewport = renderer.render(View {
             size: [1, 1],
             native_size: [1, 1],
@@ -184,12 +187,13 @@ impl FrameworkEngine {
             captured_frames: 0,
             history: History::default(),
             baseline: Scene::empty(),
-            runtime: builtin_runtime(),
+            runtime: builtin_runtime(&audio),
             input: Input::default(),
             play_camera: None,
             last_tick: None,
             ui_capture: ui_args.capture,
             ui_frames: 0,
+            audio,
         };
         app.baseline = app.scene.clone();
         let default_scene = !launch.benchmark
@@ -261,6 +265,10 @@ impl FrameworkEngine {
             }
             (PlayCommand::Play, runtime::PlayState::Paused) | (PlayCommand::Pause, _) => {
                 self.runtime.toggle_pause();
+                self.audio
+                    .engine()
+                    .borrow_mut()
+                    .set_paused(self.runtime.state() == runtime::PlayState::Paused);
                 self.last_tick = None;
             }
             (PlayCommand::Stop, _) => self.stop_play(),
@@ -896,7 +904,13 @@ impl eframe::App for FrameworkEngine {
                 camera: &self.camera,
                 geometry: &self.geometry,
                 gpu_sample: self.renderer.gpu_sample(),
-                extensions: Vec::new(),
+                extensions: vec![ui::Extension::new("audio", "Audio Mixer", |ui, _, _| {
+                    audio::mixer_ui(ui, &mut self.audio);
+                    ui.separator();
+                    audio::clip_preview_ui(ui, &mut self.audio);
+                    // Bus volumes are project state, not scene edits.
+                    false
+                })],
             },
         );
         if let Some(command) = viewport.play {
@@ -1078,10 +1092,12 @@ impl FrameworkEngine {
 }
 
 /// The play-mode runtime with every gameplay system, in update order.
-fn builtin_runtime() -> Runtime {
+fn builtin_runtime(audio: &audio::AudioMixer) -> Runtime {
     let mut runtime = Runtime::default();
     runtime.register(Box::new(behaviours::Behaviours));
     runtime.register(Box::new(physics::Physics::default()));
+    // Last, so it sees the PlaySound requests other systems made this frame.
+    runtime.register(Box::new(audio::AudioSystem::new(audio.engine())));
     runtime
 }
 
