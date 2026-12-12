@@ -129,6 +129,8 @@ struct FrameworkEngine {
     audio: audio::AudioMixer,
     /// The project folder scripts are loaded from, shared with the script system.
     script_root: scripting::ScriptRoot,
+    /// The Script Editor panel's open file, buffer and runtime error lines.
+    script_panel: scripting::ScriptPanel,
     /// The live AI bridge and the AI panel's state.
     ai: ai::Live,
 }
@@ -212,6 +214,7 @@ impl FrameworkEngine {
             ui_frames: 0,
             audio,
             script_root,
+            script_panel: scripting::ScriptPanel::default(),
         };
         app.baseline = app.scene.clone();
         let default_scene = !launch.benchmark
@@ -352,6 +355,7 @@ impl FrameworkEngine {
         };
         self.runtime.update(world, dt);
         for message in self.runtime.take_log() {
+            self.script_panel.record_log(&message);
             let severity = Severity::of_message(&message);
             self.editor.console.log(severity, "Runtime", message);
         }
@@ -1100,6 +1104,9 @@ impl eframe::App for FrameworkEngine {
                         audio::clip_preview_ui(ui, &mut self.audio);
                         // Bus volumes are project state, not scene edits.
                         false
+                    }),
+                    ui::Extension::new("script_editor", "Script Editor", |ui, scene, selected| {
+                        self.script_panel.ui(ui, &self.script_root, scene, selected)
                     }),
                     ui::Extension::new("ai", "AI Operations", |ui, _, _| {
                         // The panel only reports; AI edits reach the scene through History.

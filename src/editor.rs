@@ -155,13 +155,17 @@ impl Editor {
             }
             None => Workspace::new(Preset::Default),
         };
+        if let Some(preset) = options.preset {
+            workspace.apply_preset(preset, &[]);
+        }
         Self {
             workspace,
             outliner: Outliner::default(),
             console,
             profiler: Profiler::default(),
             overlay: Overlay::default(),
-            startup_preset: options.preset,
+            // Presets built around a subsystem panel are rebuilt once its key is known.
+            startup_preset: options.preset.filter(|&preset| preset != Preset::Default),
         }
     }
 

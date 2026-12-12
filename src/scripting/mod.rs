@@ -17,6 +17,7 @@
 
 mod api;
 mod engine;
+mod panel;
 mod system;
 #[cfg(test)]
 mod tests;
@@ -33,6 +34,7 @@ use serde_json::{Map, Value};
 
 use crate::components::ComponentInfo;
 
+pub use panel::ScriptPanel;
 pub use system::systems;
 
 pub const SCRIPT: &str = "script";
