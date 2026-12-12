@@ -1,7 +1,7 @@
 {
   "format": "framework3d-library",
   "version": 1,
-  "generated": "2026-12-12T00:09:14Z",
+  "generated": "2026-12-12T18:22:44Z",
   "generator": "tools/fetch_library.ps1",
   "assets": [
     {
@@ -1411,7 +1411,7 @@
         "materials/cobblestone_floor_04/cobblestone_floor_04_disp_2k.jpg": "C50A2A6FC56C83F155F857B70AB607FE881A863E385F504905903903FCFBAE2F",
         "materials/cobblestone_floor_04/cobblestone_floor_04_nor_gl_1k.jpg": "A5C71DFFB3F25B8B33CFEEB1BFC2FC0F158B8EBC04F3987D68F64343868D1065",
         "materials/cobblestone_floor_04/cobblestone_floor_04_nor_gl_2k.jpg": "6B0846BD7F9BB6F9092DA7144AC12960118D1C7721CCCEACA7A17C8F1E68F0FF",
-        "thumbs/cobblestone_floor_04.png": "E4FD9179D83933BF9A08F3A92ABEE98533C85DE86701F95DAE220295D20ABC81"
+        "thumbs/cobblestone_floor_04.png": "C39EF881993F0CB3DF53652797725338762268067AAF90010218957855729CA2"
       }
     },
     {
@@ -4652,7 +4652,7 @@
         "materials/bark_brown_01/bark_brown_01_diff_1k.jpg": "4213441AEBCB72B9911F5A860E9CE74A61A8F6CE3B9C23D1F204173E7E7F6066",
         "materials/bark_brown_01/bark_brown_01_disp_1k.jpg": "66B0DE8760EE008E8AEE76046EF15C409FAFA2CE63E1C1F28319DD82BA903B7A",
         "materials/bark_brown_01/bark_brown_01_nor_gl_1k.jpg": "9D1537B3429579436A62890BB7C5050A0172A15CE768787EACDE81C5CCEFC9CC",
-        "thumbs/bark_brown_01.png": "B3E4B45C43BCB140BDB30BBAD75208063D2A1F8F82B7216316AE926269C2ACB2"
+        "thumbs/bark_brown_01.png": "716D0BDD84D0F424D358FCE813F937971A5C0BE9A29D9A2CB8994EBF9F2A42C1"
       }
     },
     {
@@ -4711,7 +4711,7 @@
         "materials/bark_brown_02/bark_brown_02_disp_2k.jpg": "BBCBBA94BE86527048D658974E43046A53BF2ADA01AA8DD991C85D5069B48B23",
         "materials/bark_brown_02/bark_brown_02_nor_gl_1k.jpg": "0D5E691E8AD8BCD093A3587887FDA2A6B4A948B5708A4F256F7919584C6EB857",
         "materials/bark_brown_02/bark_brown_02_nor_gl_2k.jpg": "AABA4529C3167A7811B4DBF5B4327D054A166C2FC8EA08EBD249A2692ADACE41",
-        "thumbs/bark_brown_02.png": "361F7E04DE89F786B92BA6EB8541D5E71C2AC0E2827BCF86BDAE3395448184EB"
+        "thumbs/bark_brown_02.png": "AEE15EC7AB133B6508079D267399C01056E5E5C40BD9E87EF64E323D7269D4D5"
       }
     },
     {
@@ -4758,7 +4758,7 @@
         "materials/bark_willow_02/bark_willow_02_diff_1k.jpg": "95E1380566834AAB220BD8EA9A5287F3BFFF46910C18017FCB46EBBBE832024F",
         "materials/bark_willow_02/bark_willow_02_disp_1k.jpg": "59723A918B8D3A2EE20E5F444E006EDCD47263E12EB2CACF06F5439B04EBA538",
         "materials/bark_willow_02/bark_willow_02_nor_gl_1k.jpg": "7D6F905FE7225D96741D191F6EE61C0681603570D28F14E7678DF6A3019BC48D",
-        "thumbs/bark_willow_02.png": "7DE6212A63104D3B62856AF5A302257FE596DCE2E2BB8D2F12D28DDE02B20C69"
+        "thumbs/bark_willow_02.png": "FC4BDE074EF8804F6032FA93D4A60B82F60DBFF28539A121A95D7CDF6D8A2CF9"
       }
     },
     {
@@ -6392,7 +6392,7 @@
         "materials/brown_planks_03/brown_planks_03_diff_1k.jpg": "8DFAE22286FA9BB0ED62CE7326E8BC14C284E567D38FD64B5A453838080ECF19",
         "materials/brown_planks_03/brown_planks_03_disp_1k.jpg": "EEAF6A8575E55A5DCA07DE5D3C356DAA3315A1EF021054421982B08505DF766D",
         "materials/brown_planks_03/brown_planks_03_nor_gl_1k.jpg": "868C153165ECAA7DD7259CB58214F06F6F86C80AC71FC92A827DFF07708BE077",
-        "thumbs/brown_planks_03.png": "AB0056AA931F1EEB3FC0A82676A7F2747CC467BE05693CC50557AFB1D413FC97"
+        "thumbs/brown_planks_03.png": "96314F955EC49779F1B59528C05804D0DC2FE4F829D60311A2E0DBCDE5FDF7C7"
       }
     },
     {
@@ -6443,7 +6443,7 @@
         "materials/dark_wood/dark_wood_diff_1k.jpg": "D68DA31655BF47024AF893156A6A01A6C95BB60F55D97E2DC9BDD47BE320E5B5",
         "materials/dark_wood/dark_wood_disp_1k.jpg": "C8F29C28468C4B7BFC6B9347D8A91E61DACE39364271971DFF18989BF18245B7",
         "materials/dark_wood/dark_wood_nor_gl_1k.jpg": "C42541F1BDA0A14B39F120C24407EEBA699AF8AC85B371C7CEF98FFD7D7B13BF",
-        "thumbs/dark_wood.png": "76A5A82874931D541F7C4499501ABC74BFE7B196E105E97DA7993F6CE3031B61"
+        "thumbs/dark_wood.png": "F92B16D2B6D4B1EB453DEE24D678FA9FFF3F89A8B82757A43A4FCB099FD5E480"
       }
     },
     {
@@ -6496,7 +6496,7 @@
         "materials/dark_wooden_planks/dark_wooden_planks_diff_1k.jpg": "E8216BAA6B2D701B5523FCB904D45570ACF7B96D160EF815E96E2DBFA82BDD9B",
         "materials/dark_wooden_planks/dark_wooden_planks_disp_1k.jpg": "3BA2A281F99DA6B75589984F9E2C2C7F24A43A13AD0D874984406BAB1A073B09",
         "materials/dark_wooden_planks/dark_wooden_planks_nor_gl_1k.jpg": "87A7B26BC674477865D4589C6589200BFA649A6461422BF56F5600C05A470206",
-        "thumbs/dark_wooden_planks.png": "69EB9022E445752A5AF714232BF998549099972B83A98F0E09731CEB539C3C3F"
+        "thumbs/dark_wooden_planks.png": "CCE48F945355EEBF9D642430FB7ED0886BF4D43D9D81579534EAD941CBEB7626"
       }
     },
     {
@@ -6547,7 +6547,7 @@
         "materials/laminate_floor_02/laminate_floor_02_diff_1k.jpg": "C112A8FB107D8600A2974AF2F9FA9B595C491A33A59982E22706E9650990BF8F",
         "materials/laminate_floor_02/laminate_floor_02_disp_1k.jpg": "2C80B1B3AF652E8D3C31F2929D74152DCD2332CB04DD6D1A0F2EE04C7F1CD8AE",
         "materials/laminate_floor_02/laminate_floor_02_nor_gl_1k.jpg": "EC501E1C76269CABC1648AB0E3F38DB1B062FFEF7FF4CE037FDC369383AFD005",
-        "thumbs/laminate_floor_02.png": "94E1AA7C8DD090012460AF42653C504562ACE407F550C0513DE0EDF3EF578CC1"
+        "thumbs/laminate_floor_02.png": "0A8EB271F7E04E47F04B9D1E6C488E6F147F1BC3C5597310423E6246215FD268"
       }
     },
     {
@@ -6951,7 +6951,7 @@
         "materials/wood_planks_dirt/wood_planks_dirt_diff_1k.jpg": "230BB4AABAEBDE24EAD3AE593A48F8F45E93705AAF3CFDC438589BB49C2A7AF3",
         "materials/wood_planks_dirt/wood_planks_dirt_disp_1k.jpg": "431EB30F269895ADBAD749520F148C71A0CB7CBC9D725F73ACE70567FFF6B1A7",
         "materials/wood_planks_dirt/wood_planks_dirt_nor_gl_1k.jpg": "877BF561C0BC83A583238C5133C221026FF25052F8F567174C6B285AF4B74F0E",
-        "thumbs/wood_planks_dirt.png": "0E1550D97AB4655670C1DB13F0F3BA65BE43BA748BFB770BC0730D95C77A66A6"
+        "thumbs/wood_planks_dirt.png": "1D1A66E0D26A839E7842AB34A80FEB07728039AA7108E28EB5B62C8D3F82C11E"
       }
     },
     {
@@ -7159,7 +7159,7 @@
         "materials/asphalt_02/asphalt_02_disp_2k.jpg": "943F254ED5E1504131547B35AFE3798771CDDA33842B7FDC6C0288B8312A44B0",
         "materials/asphalt_02/asphalt_02_nor_gl_1k.jpg": "42A1C381B53204E83A982DB2864479A30BC127BBDEEBB1006F8EE51BFF099DF3",
         "materials/asphalt_02/asphalt_02_nor_gl_2k.jpg": "FFE49DB71A0FD34C1E259625DF66A302A237597D6EF655307987EC4E45BC6F21",
-        "thumbs/asphalt_02.png": "83E5584A54B8C7F5A111806AB5D06B914DC42DA4453992C55E093D82F5C684B2"
+        "thumbs/asphalt_02.png": "E73C162028C70559F8B9310E49C9D19EE480FEEB56E56A0FBC50C86E26F1B9EA"
       }
     },
     {
@@ -7215,7 +7215,7 @@
         "materials/clean_asphalt/clean_asphalt_diff_1k.jpg": "DDF9224E9CFA3EB2998D9097E4CD34BD3630C85E0E6798E5A0A000415A684083",
         "materials/clean_asphalt/clean_asphalt_disp_1k.jpg": "72BECB48961AE5D106B43614A6DF7053492603FB860CF9E5DC47AC79017F80AB",
         "materials/clean_asphalt/clean_asphalt_nor_gl_1k.jpg": "99CDF6B6F0B8A319D206E1D561BF2A5D9933D8D33E1D685F8E25388101D21310",
-        "thumbs/clean_asphalt.png": "B02065742B18DA01384A2C280E45FEB8DCA4A671D83821EA397CE6CACCD519D8"
+        "thumbs/clean_asphalt.png": "80077B8C8EC007D0FFFC204573B7FEF24143C7F35F817074091196FF7D79DE5E"
       }
     },
     {
@@ -7924,7 +7924,7 @@
         "models/coffee_table_round_01/textures/coffee_table_round_01_arm_1k.jpg": "7221B03AF475555092ABD650798FACBB945BF4ACF02E48F8697F012D8515BF52",
         "models/coffee_table_round_01/textures/coffee_table_round_01_diff_1k.jpg": "422B4A24A4459E1FD6D121AAE4F1097DD3E467C7A8036BB1D003F955302F1D28",
         "models/coffee_table_round_01/textures/coffee_table_round_01_nor_gl_1k.jpg": "A5912DB1918B1EC925EFB19179675CAFC8832B082F80B2EA35C3A58B45E1AEC4",
-        "thumbs/coffee_table_round_01.png": "E58ACC5EFA4FB6E30C35520464D28729F97441FCF014AA6753EF0F586EE799A3"
+        "thumbs/coffee_table_round_01.png": "4B9C811BAB05A0A37D63882131F6AD481CACE0EBFB57AB3C59017EC0979B981A"
       }
     },
     {
@@ -7971,7 +7971,7 @@
         "models/GreenChair_01/textures/GreenChair_01_arm_1k.jpg": "D522E08441F3D54977E085B9E54DE125EFEA7E963D3F433A5BD74CAD031D2178",
         "models/GreenChair_01/textures/GreenChair_01_diff_1k.jpg": "FB7EC456B37DC95FB73D0B08BFA2802C304A40263517D05E674657AD356CFAC4",
         "models/GreenChair_01/textures/GreenChair_01_nor_gl_1k.jpg": "008B49786F8395301B15B398856F56BD04357096CE542DA76F1A3DCAD8C28FC8",
-        "thumbs/GreenChair_01.png": "5EEAE4BF54BD371CD6565809742482F285AFF96D629A443D00725445F3D3D60A"
+        "thumbs/GreenChair_01.png": "FF01CA0C8F4E7BDDCBB8CE122EE3C45FE2DBF4B2D55BB0A0D94A5E0DB68E8EB1"
       }
     },
     {
@@ -8027,7 +8027,7 @@
         "models/modern_arm_chair_01/textures/modern_arm_chair_01_pillow_arm_1k.jpg": "FEC333290DDFD70E78428251874D30D5410D6D0A956DD84922B0D3F3596E4B7A",
         "models/modern_arm_chair_01/textures/modern_arm_chair_01_pillow_diff_1k.jpg": "F1935436B460AD5C03AC7FF9D1E1B4AAEDCDC9A503D79C257BEB8CDAC2E9E1F7",
         "models/modern_arm_chair_01/textures/modern_arm_chair_01_pillow_nor_gl_1k.jpg": "2717B9D22E1D3533E3C7436A0230B00B1D25BF396246679825C8DB08EDABA0A8",
-        "thumbs/modern_arm_chair_01.png": "812D9ECBB259D371E2F702E7DE01627F1482FCD61A81E50BF21EC0BDDC187050"
+        "thumbs/modern_arm_chair_01.png": "1B05430987E25A907E3F612C678A602940F4F883768A20A714053DF4577AE5EE"
       }
     },
     {
@@ -8076,7 +8076,7 @@
         "models/painted_wooden_chair_01/textures/painted_wooden_chair_01_arm_1k.jpg": "9D2DE0EA0D630E8E5AF05424B1F41B1AE4A80465D27A78EB471CD7F8556DB84E",
         "models/painted_wooden_chair_01/textures/painted_wooden_chair_01_diff_1k.jpg": "DE67D1F8A0318616A7EE769CBE5C513301C2B25056542D011BB4359498F9E25D",
         "models/painted_wooden_chair_01/textures/painted_wooden_chair_01_nor_gl_1k.jpg": "27301C3AC6A7DAF9E0BA418EC85FEAA44CC898E61D048211BCA57133F22E1807",
-        "thumbs/painted_wooden_chair_01.png": "0CB7610C32D061469D724765D59D2E56F6CC90716FD12579C6E4F579A23C1CF9"
+        "thumbs/painted_wooden_chair_01.png": "8555725CBF8F7B21CD0AE3133BFF80019E0E9205C0E14A2E62463A0841B309D8"
       }
     },
     {
@@ -8124,7 +8124,7 @@
         "models/plastic_monobloc_chair_01/textures/plastic_monobloc_chair_01_arm_1k.jpg": "78A67659A19A9DF9EFC0EF71789DE0C949A727DB62ADE4C4C8887CD2C803C1A2",
         "models/plastic_monobloc_chair_01/textures/plastic_monobloc_chair_01_diff_1k.jpg": "FDD1255A02BF684CFCFF2EAE75C0E3EEA0DB1FB5ECBFBD8C4F9BEAB8FD83FF6C",
         "models/plastic_monobloc_chair_01/textures/plastic_monobloc_chair_01_nor_gl_1k.jpg": "9FFA876B37D72AE1C0AED84D4DC1F62C956C844B3EFEC1F786F9080C10F63C9E",
-        "thumbs/plastic_monobloc_chair_01.png": "8C53567B9FD795F1743C8C6E8384F1F219A973B41CAB61990E70FFF3FDBD65F3"
+        "thumbs/plastic_monobloc_chair_01.png": "7BD4FCA16831903F0E3BB3770AB1F632203743FC68A3CA1F3CD8156BB726FCC7"
       }
     },
     {
@@ -8219,7 +8219,7 @@
         "models/sofa_02/textures/sofa_02_arm_1k.jpg": "F2813F32CD9EC42A9080590D0953AC9E272D9BAA0B22FDB5910BF325157393C6",
         "models/sofa_02/textures/sofa_02_diff_1k.jpg": "4FF65C782578B52EEE89CB96CC4E258CE1B6848E1A7655019AF1F7207C749840",
         "models/sofa_02/textures/sofa_02_nor_gl_1k.jpg": "C97A359703A8CE1CEE62CBD9DC4013B611D821AFB7769810983B464EBC5D0CFE",
-        "thumbs/sofa_02.png": "D69E98D8891F26B7B42ACBA6350DF1265BC099310D01DDE735D629B21CBF1B1C"
+        "thumbs/sofa_02.png": "4697E05F558674F2D338501517ED187609BF91BDE5CDFA614AA890FF53A3248A"
       }
     },
     {
@@ -8412,7 +8412,7 @@
         "models/wooden_table_02/textures/wooden_table_02_nor_gl_1k.jpg": "9470E08E5DAB4AB6A7CAFAB2A488A50FB54FA8F38890E9032C39DCBF7F5846D2",
         "models/wooden_table_02/wooden_table_02_1k.gltf": "BB38E301840CB629D72C43C83FDB7FB308518EFE2D0BC01E1ED0E9A9E43ED9D3",
         "models/wooden_table_02/wooden_table_02.bin": "52ED7CC67B3AA403375CF9BD18050E8CC21BCCED6532A0183C1A733F0965DF6D",
-        "thumbs/wooden_table_02.png": "09367860E725F273F3125773EEDD97623FD5EE13897A9F157D4F15FA9FF099DC"
+        "thumbs/wooden_table_02.png": "AD74BE8CC6038FF3C5732E1821F96FD31DD6B88E2A8F1DD8BF544F6F8A661E5A"
       }
     },
     {
@@ -8865,6 +8865,59 @@
       }
     },
     {
+      "id": "flower_empodium",
+      "name": "Flower Empodium",
+      "kind": "model",
+      "category": "Nature/Plants",
+      "tags": [
+        "field",
+        "floral",
+        "flower",
+        "flowers",
+        "ground cover",
+        "karoo",
+        "nature",
+        "plants",
+        "south africa",
+        "wildflower",
+        "yellow"
+      ],
+      "license": "CC0-1.0",
+      "authors": [
+        "Jenelle van Heerden",
+        "Rico Cilliers"
+      ],
+      "provider": "Poly Haven",
+      "source_url": "https://polyhaven.com/a/flower_empodium",
+      "size_m": [
+        1.323,
+        0.268,
+        0.284
+      ],
+      "preview": "thumbs/flower_empodium.png",
+      "files": {
+        "1k": {
+          "bytes": 1009256,
+          "model": "models/flower_empodium/flower_empodium_1k.gltf",
+          "textures": [
+            "models/flower_empodium/textures/flower_empodium_arm_1k.jpg",
+            "models/flower_empodium/textures/flower_empodium_diff_1k.jpg",
+            "models/flower_empodium/textures/flower_empodium_nor_gl_1k.jpg",
+            "models/flower_empodium/textures/flower_empodium_alpha_1k.png"
+          ]
+        }
+      },
+      "sha256": {
+        "models/flower_empodium/flower_empodium_1k.gltf": "3F39D6B7DBA6DE81014F5CE41E43AC1204A45BFE146CBB425515103C4C5E9798",
+        "models/flower_empodium/flower_empodium.bin": "32256FA72ADCF06602F5D80D1B98D2042C546BB3C65AA81A871FFBE22C834A5C",
+        "models/flower_empodium/textures/flower_empodium_alpha_1k.png": "41AA40A0F570160CA64E8D99E49B4EECDC852158A6B021545831F0D654B0529E",
+        "models/flower_empodium/textures/flower_empodium_arm_1k.jpg": "5B49A907DBD98D4D421992CE38AB17DB35ED79451AF062104EFE5BC3E437A852",
+        "models/flower_empodium/textures/flower_empodium_diff_1k.jpg": "ECA8DE7F24D5612D918DDD02339698F9C44B00AD5A9D2FB61D6ACDA267786129",
+        "models/flower_empodium/textures/flower_empodium_nor_gl_1k.jpg": "C752BC6905810E552816189C7E157D111BB9B64402EAB9625271A5B4FAD4C1AB",
+        "thumbs/flower_empodium.png": "97FEDCE9B52850EE7A90B68AE9FAEF0639281F389553A49C47DFFD0A4248F4BF"
+      }
+    },
+    {
       "id": "flower_gazania",
       "name": "Flower Gazania",
       "kind": "model",
@@ -8918,6 +8971,59 @@
         "models/flower_gazania/textures/flower_gazania_diff_1k.jpg": "9D3022EBE7BFE0493A3E46AAD87EA4746EA51DF8C8B3E19294F1BB718A3147BB",
         "models/flower_gazania/textures/flower_gazania_nor_gl_1k.jpg": "802D0F9234CCD778C537B3B5EA3714F219D73A80AB794EA77271AB47DBBC9789",
         "thumbs/flower_gazania.png": "AB3F1BE3EC7FD06536D5B1155C29B8E9C3E5681D5041A4DC303906A313E1B2C2"
+      }
+    },
+    {
+      "id": "flower_ursinia",
+      "name": "Flower Ursinia",
+      "kind": "model",
+      "category": "Nature/Plants",
+      "tags": [
+        "botanical",
+        "desert",
+        "flower",
+        "flowers",
+        "ground cover",
+        "karoo",
+        "nature",
+        "orange",
+        "plants",
+        "south africa",
+        "wildflower"
+      ],
+      "license": "CC0-1.0",
+      "authors": [
+        "Jenelle van Heerden",
+        "Rico Cilliers"
+      ],
+      "provider": "Poly Haven",
+      "source_url": "https://polyhaven.com/a/flower_ursinia",
+      "size_m": [
+        2.194,
+        0.172,
+        0.343
+      ],
+      "preview": "thumbs/flower_ursinia.png",
+      "files": {
+        "1k": {
+          "bytes": 2244676,
+          "model": "models/flower_ursinia/flower_ursinia_1k.gltf",
+          "textures": [
+            "models/flower_ursinia/textures/flower_ursinia_arm_1k.jpg",
+            "models/flower_ursinia/textures/flower_ursinia_diff_1k.jpg",
+            "models/flower_ursinia/textures/flower_ursinia_nor_gl_1k.jpg",
+            "models/flower_ursinia/textures/flower_ursinia_alpha_1k.png"
+          ]
+        }
+      },
+      "sha256": {
+        "models/flower_ursinia/flower_ursinia_1k.gltf": "AAA44302D04F39F03773DB09DEB561113213EF97155CEC7D3744A079BC07B580",
+        "models/flower_ursinia/flower_ursinia.bin": "40FF08D800264713EF4895C01FBB1CDF1979D8D27A80E392E8669623DA2C2AB8",
+        "models/flower_ursinia/textures/flower_ursinia_alpha_1k.png": "C6447F32EA1EBBD038AEC3EF7D09565B7B57F765CB75D2DC0AB4FC86D73EAB65",
+        "models/flower_ursinia/textures/flower_ursinia_arm_1k.jpg": "C6BEDAEFAFE74B376B3B351E468C130B643AEE017566C38D6FBBD55BC1551633",
+        "models/flower_ursinia/textures/flower_ursinia_diff_1k.jpg": "469ECB556FC52BDC140905CFA31694743971866DDD647FFFB2B65B8336CBEA66",
+        "models/flower_ursinia/textures/flower_ursinia_nor_gl_1k.jpg": "02ECA0ABE669BB6A161920D761254B814C27DABD43B366EBF2D500630AC51D6E",
+        "thumbs/flower_ursinia.png": "70F88B95FE915312403AB2B0A90015BC6C14256334C89DBE7730C1A71B98C148"
       }
     },
     {
@@ -9204,7 +9310,176 @@
         "models/nettle_plant/textures/nettle_plant_arm_1k.jpg": "8FB33E5E939B4E089F08C867BF449D9E27AA32AF94990C3CAD1A89DCABD44F14",
         "models/nettle_plant/textures/nettle_plant_diff_1k.jpg": "7172A9971818A18A7CB7EBAA144D9D2313B83D2A6180C9582000F7260542EA7B",
         "models/nettle_plant/textures/nettle_plant_nor_gl_1k.jpg": "AB5D0CDC9A487A8874B6E9A11BF67EF90319F02BBD74579576198ACA90B0FA85",
-        "thumbs/nettle_plant.png": "AB64BE00E0338A32B89E8CD0386AFF8C7FD1FB0A5C2B8B4B61F032A7CF4C631C"
+        "thumbs/nettle_plant.png": "B807BBD227E4F8FB112E1A321FF06A512A0381202CA712DF2E7DA1EC1BAABB9F"
+      }
+    },
+    {
+      "id": "periwinkle_plant",
+      "name": "Periwinkle Plant",
+      "kind": "model",
+      "category": "Nature/Plants",
+      "tags": [
+        "botanical",
+        "bush",
+        "flower",
+        "flowers",
+        "foliage",
+        "garden plant",
+        "ground cover",
+        "leaf",
+        "leaves",
+        "meadow",
+        "nature",
+        "plants",
+        "shrub",
+        "small flowers",
+        "spring",
+        "wildflower"
+      ],
+      "license": "CC0-1.0",
+      "authors": [
+        "Amal Kumar"
+      ],
+      "provider": "Poly Haven",
+      "source_url": "https://polyhaven.com/a/periwinkle_plant",
+      "size_m": [
+        1.249,
+        0.411,
+        0.335
+      ],
+      "preview": "thumbs/periwinkle_plant.png",
+      "files": {
+        "1k": {
+          "bytes": 2924921,
+          "model": "models/periwinkle_plant/periwinkle_plant_1k.gltf",
+          "textures": [
+            "models/periwinkle_plant/textures/periwinkle_plant_arm_1k.jpg",
+            "models/periwinkle_plant/textures/periwinkle_plant_diff_1k.jpg",
+            "models/periwinkle_plant/textures/periwinkle_plant_nor_gl_1k.jpg"
+          ]
+        }
+      },
+      "sha256": {
+        "models/periwinkle_plant/periwinkle_plant_1k.gltf": "DF781EEA76123FC6EEE97E6E8D466743E3A5FB08E1A2C3F5025A57E090D2CC55",
+        "models/periwinkle_plant/periwinkle_plant.bin": "F039855D84D59F764838285C2B041A5CF255D103AFC856E219A62482826D9655",
+        "models/periwinkle_plant/textures/periwinkle_plant_arm_1k.jpg": "D964E2E1118C2CA88C137B45590F48D83D3471FEF48E913CBD57BF7122BBE4A3",
+        "models/periwinkle_plant/textures/periwinkle_plant_diff_1k.jpg": "32D61084E6C07FA3CA8E03B35B347A12717F971EFC90E8FE1185931EE2298C56",
+        "models/periwinkle_plant/textures/periwinkle_plant_nor_gl_1k.jpg": "36D2464E7500F741500228B955C1FB0F26D954E869BD26F93DD25C0FAFC5087D",
+        "thumbs/periwinkle_plant.png": "F8CF7D43321D847808BE62D439CA20E1BE8B1A894BFFACEA81114C3C2A656180"
+      }
+    },
+    {
+      "id": "shrub_02",
+      "name": "Shrub 02",
+      "kind": "model",
+      "category": "Nature/Plants",
+      "tags": [
+        "bush",
+        "environment",
+        "foliage",
+        "forest",
+        "green",
+        "ground cover",
+        "jungle",
+        "leaf",
+        "leaves",
+        "nature",
+        "plant",
+        "plants",
+        "sapling",
+        "vegetation"
+      ],
+      "license": "CC0-1.0",
+      "authors": [
+        "Rico Cilliers"
+      ],
+      "provider": "Poly Haven",
+      "source_url": "https://polyhaven.com/a/shrub_02",
+      "size_m": [
+        5.341,
+        2.071,
+        2.061
+      ],
+      "preview": "thumbs/shrub_02.png",
+      "files": {
+        "1k": {
+          "bytes": 2058166,
+          "model": "models/shrub_02/shrub_02_1k.gltf",
+          "textures": [
+            "models/shrub_02/textures/shrub_02_arm_1k.jpg",
+            "models/shrub_02/textures/shrub_02_diff_1k.jpg",
+            "models/shrub_02/textures/shrub_02_nor_gl_1k.jpg",
+            "models/shrub_02/textures/shrub_02_alpha_1k.png"
+          ]
+        }
+      },
+      "sha256": {
+        "models/shrub_02/shrub_02_1k.gltf": "99DE0A70FE88AD414615CC8D8E020617C8512E2ABFE08B911B153A6FCC40D93E",
+        "models/shrub_02/shrub_02.bin": "5C1B79DA1CFDBAC90599542CCD1F75BA433A3A4D356B1EA03655ADB39B0E2C96",
+        "models/shrub_02/textures/shrub_02_alpha_1k.png": "5C2C31BAC311051DB77443E1780078403C2DF0A832C40FE6ED7BCD982695CDF0",
+        "models/shrub_02/textures/shrub_02_arm_1k.jpg": "7186BF604D5C02F873AEF6DE2346CC06B6FA48F47D054EDBEF36D2C3772C0890",
+        "models/shrub_02/textures/shrub_02_diff_1k.jpg": "9956EFF294034D70516D867E9668428A23D782FEB3D4C34061DCE5E44BACD5A8",
+        "models/shrub_02/textures/shrub_02_nor_gl_1k.jpg": "54C24E433365D5410223B7EBD2B33042B80831F80976E10768114DB5EF6911D7",
+        "thumbs/shrub_02.png": "ABC797FA2E2822167D95FD1E83160506F61544EA3F70429C9C161D60DA02DB99"
+      }
+    },
+    {
+      "id": "shrub_03",
+      "name": "Shrub 03",
+      "kind": "model",
+      "category": "Nature/Plants",
+      "tags": [
+        "botany",
+        "bush",
+        "environment",
+        "field",
+        "flora",
+        "foliage",
+        "garden",
+        "green",
+        "ground cover",
+        "leaf",
+        "meadow",
+        "nature",
+        "plant",
+        "plants",
+        "shrub",
+        "small",
+        "undergrowth",
+        "vegetation"
+      ],
+      "license": "CC0-1.0",
+      "authors": [
+        "Rico Cilliers"
+      ],
+      "provider": "Poly Haven",
+      "source_url": "https://polyhaven.com/a/shrub_03",
+      "size_m": [
+        1.367,
+        0.403,
+        0.151
+      ],
+      "preview": "thumbs/shrub_03.png",
+      "files": {
+        "1k": {
+          "bytes": 1707862,
+          "model": "models/shrub_03/shrub_03_1k.gltf",
+          "textures": [
+            "models/shrub_03/textures/shrub_03_arm_1k.jpg",
+            "models/shrub_03/textures/shrub_03_diff_1k.jpg",
+            "models/shrub_03/textures/shrub_03_nor_gl_1k.jpg",
+            "models/shrub_03/textures/shrub_03_alpha_1k.png"
+          ]
+        }
+      },
+      "sha256": {
+        "models/shrub_03/shrub_03_1k.gltf": "B76D7C14BC027E834E82D3F984C32B5D060E62908AA90FF9420A637CA253A8EA",
+        "models/shrub_03/shrub_03.bin": "BF4DF21E6D2A2BC5F00B4C9142F776171FE7DA00CF960001825748067AF542B6",
+        "models/shrub_03/textures/shrub_03_alpha_1k.png": "DAEF00278879A024FD05216AAA1376067A5F25F1B911D08D9BBDC50FDA4A0D66",
+        "models/shrub_03/textures/shrub_03_arm_1k.jpg": "3E2B16812A623037138EEDACE958210C5F3443A827BBE69663045BBA5612F815",
+        "models/shrub_03/textures/shrub_03_diff_1k.jpg": "3CADC7ABA46D3AABBD7D6D2B1D04AA32E2A7DA0BC87C2D38EF3CB1EE42CB03EC",
+        "models/shrub_03/textures/shrub_03_nor_gl_1k.jpg": "FF856BACFCE859B8A7555DD9A3B92FBD36B2E775D486BE71DF485AFB4235D6C9",
+        "thumbs/shrub_03.png": "5AD3DDABE3DE4C15D0D0BFB93368ECCBC81985DDA44FAC07ABA54E80B22D6E53"
       }
     },
     {
@@ -9313,6 +9588,66 @@
         "models/shrub_sorrel_01/textures/shrub_sorrel_01_diff_1k.jpg": "9AA62E57767F5B964B8D52E6406EBADB0205FA469D5A369A946FBA13A3BC950F",
         "models/shrub_sorrel_01/textures/shrub_sorrel_01_nor_gl_1k.jpg": "0BB2E2ABA7831A4E642AD6B1985AD82B0A574930EC6982F9A1A66AD8B41A94B3",
         "thumbs/shrub_sorrel_01.png": "26220B72804292B061DA1D9EC96BB38CB6ABFC7D4880C4D5E2E0891E067EB4A1"
+      }
+    },
+    {
+      "id": "weed_plant_02",
+      "name": "Weed Plant 02",
+      "kind": "model",
+      "category": "Nature/Plants",
+      "tags": [
+        "botany",
+        "bush",
+        "field",
+        "foliage",
+        "forest",
+        "green",
+        "ground cover",
+        "jungle",
+        "leaf",
+        "leaves",
+        "meadow",
+        "natural",
+        "nature",
+        "outdoor",
+        "plant",
+        "plants",
+        "shrub",
+        "small"
+      ],
+      "license": "CC0-1.0",
+      "authors": [
+        "Rico Cilliers",
+        "Rob Tuytel"
+      ],
+      "provider": "Poly Haven",
+      "source_url": "https://polyhaven.com/a/weed_plant_02",
+      "size_m": [
+        2.125,
+        0.075,
+        0.291
+      ],
+      "preview": "thumbs/weed_plant_02.png",
+      "files": {
+        "1k": {
+          "bytes": 2230912,
+          "model": "models/weed_plant_02/weed_plant_02_1k.gltf",
+          "textures": [
+            "models/weed_plant_02/textures/weed_plant_02_arm_1k.jpg",
+            "models/weed_plant_02/textures/weed_plant_02_diff_1k.jpg",
+            "models/weed_plant_02/textures/weed_plant_02_nor_gl_1k.jpg",
+            "models/weed_plant_02/textures/weed_plant_02_alpha_1k.png"
+          ]
+        }
+      },
+      "sha256": {
+        "models/weed_plant_02/textures/weed_plant_02_alpha_1k.png": "CEB47162756CBA3D8306CE8AA7097F81786C9CD98785B7DA5B191806A88AE44E",
+        "models/weed_plant_02/textures/weed_plant_02_arm_1k.jpg": "82DD00B135A605AECF09D46BDAA6E71CDFC221D7B53E20E6F446DA6E9E5BF942",
+        "models/weed_plant_02/textures/weed_plant_02_diff_1k.jpg": "6BCBF7F0B8EAF5156B9021F998DD9233BA4B095AA590F3621B94F47550E21EB9",
+        "models/weed_plant_02/textures/weed_plant_02_nor_gl_1k.jpg": "53E277362656EAEA87A59BC7C5B551E73D2CDB5B852B21D0FFB84BECFC7B941D",
+        "models/weed_plant_02/weed_plant_02_1k.gltf": "20FE9AA14EC8160DE54D8027422CE6DB93BCC6211299509067EE3EDBCEFF218B",
+        "models/weed_plant_02/weed_plant_02.bin": "2B77B91A881055365A56156E8A131277187F72B82C1D55806BB5B0A5053E5E9D",
+        "thumbs/weed_plant_02.png": "9C79E8190DE13053F078CC2CCC330630E54A7FEA59F70E036882412E79E0A345"
       }
     },
     {
@@ -9673,7 +10008,7 @@
         "models/rock_moss_set_01/textures/rock_moss_set_01_diff_1k.jpg": "40CEA65D8AA4EE73A93B04AF19963834D061EEE9779C3FC2C1CBA76EEF812CCC",
         "models/rock_moss_set_01/textures/rock_moss_set_01_nor_gl_1k.jpg": "EB4AAD3F207F1DC5B624D74AE240372171626A66912BD71ADF7BD3E518181D6E",
         "models/rock_moss_set_01/textures/rock_moss_set_01_rough_1k.jpg": "4D6EC46623ABD8E2CDB855F59C7CE31873AD61B36B60E4DE579E9E776A497C6B",
-        "thumbs/rock_moss_set_01.png": "1DF5E32309D6DC3F83EE8EAA986C0D49974E7D7227D807177DAFE5BAC19F72B4"
+        "thumbs/rock_moss_set_01.png": "0CE4BFC9C0A7DFC1703EA2D6F4FA686EA903F38184F5034DEC09F26792B14902"
       }
     },
     {
@@ -10364,7 +10699,7 @@
         "models/Barrel_02/textures/Barrel_02_arm_1k.jpg": "BD69AA2C5C069482CB48A14AED1F3A1D079BD868D865247206427DF5A53202E3",
         "models/Barrel_02/textures/Barrel_02_diff_1k.jpg": "2DD828CE25B5B6B0FFC9B7901D1778767F1897BE1C8004F4EC047FC91742CF12",
         "models/Barrel_02/textures/Barrel_02_nor_gl_1k.jpg": "F7029669D04979D20BBE1A80D34E689AFF4B1EBE1BCC37A3EE62C8E384229A77",
-        "thumbs/Barrel_02.png": "F163BFA2929564076BC52F51ECB5CFA2A43FEC649405DD0F789D3F50F079EEC3"
+        "thumbs/Barrel_02.png": "5F088EA6870B3F07EBFB6714B69C917615AF719195FB2126DEE60AAD8A8622B6"
       }
     },
     {
@@ -10474,7 +10809,7 @@
         "models/treasure_chest/textures/treasure_chest_nor_gl_1k.jpg": "C86A694F7D40E46DFDD0293A5A9BAE32061A8476132BBD679B63404CC1795B68",
         "models/treasure_chest/treasure_chest_1k.gltf": "5EDB8DF3A45D2709B9407102BA4DD63025ADFF401ED8EBA939D0117A74DD8DD5",
         "models/treasure_chest/treasure_chest.bin": "6E8FD5B5C641C3535BF26767FC7B0E7295C314D43613726DA9679EE8CFFECB03",
-        "thumbs/treasure_chest.png": "C81203C4546A25A8E2DAE3D95E7FAD4CDC3925959B38C26883D82DA77C880926"
+        "thumbs/treasure_chest.png": "693E89391FE11383A42EF0F91A8B81E11B6DC18B203785FF15FF5B88248CD7EB"
       }
     },
     {
@@ -10522,7 +10857,7 @@
         "models/wine_barrel_01/textures/wine_barrel_01_nor_gl_1k.jpg": "86CDB0729B44D1687C75D895E6D0EF650F7580D70F3BCB52BCE6FEDC5FD79B6F",
         "models/wine_barrel_01/wine_barrel_01_1k.gltf": "503D3339677217C3241A3CDBC1C803ED1EB82D1A48F51436D1545EC5745AE8D8",
         "models/wine_barrel_01/wine_barrel_01.bin": "D827C31AFED824B923EA9168462C93AB3AD3A88C4A68B155BD35EFB1A02CBF00",
-        "thumbs/wine_barrel_01.png": "B97FA3E8D725F66B3D71E9A196598926A465E69D2C33FC1143FAEC0DACAA76B2"
+        "thumbs/wine_barrel_01.png": "C242CB53FED5174C23C0287CB81D1CA4B0D7782937EB1A7B308D8E3F750FCE16"
       }
     },
     {
@@ -10798,7 +11133,7 @@
         "models/outdoor_table_chair_set_01/textures/outdoor_table_chair_set_01_table_arm_1k.jpg": "FECBE0E42DB83D6F0EE8186AFECE1FD5C3A5834FF07926C00AC18468757D4377",
         "models/outdoor_table_chair_set_01/textures/outdoor_table_chair_set_01_table_diff_1k.jpg": "7743A55A3A646EBDD9969E72594CB8B94E318D38956F2172A5E6934609A68BF4",
         "models/outdoor_table_chair_set_01/textures/outdoor_table_chair_set_01_table_nor_gl_1k.jpg": "E30E3F639BEA22013149E73BCBAEB95805BF831C7B93B80AB83A33E42672B044",
-        "thumbs/outdoor_table_chair_set_01.png": "B485BDC621B7B87951D4A55DA5FBD2E8D6FA6864F960D1DA1265FCCF298254A2"
+        "thumbs/outdoor_table_chair_set_01.png": "31C74B519B23E3132CB74148CB37E37C04E194D963EABD04CD2B3F2134857941"
       }
     },
     {
@@ -10850,7 +11185,7 @@
         "models/painted_wooden_bench/textures/painted_wooden_bench_arm_1k.jpg": "878785565EEFF706B8F1E4DB7E3D794A544E9CF0E56CEE424D9A271AB4EAD47E",
         "models/painted_wooden_bench/textures/painted_wooden_bench_diff_1k.jpg": "9BC533313091EE71EACA5FA6334B71D27935D9D75311F64DF6A53C28A67C435C",
         "models/painted_wooden_bench/textures/painted_wooden_bench_nor_gl_1k.jpg": "A0F53740D77FC61AAC01DE0B7E1AE6109445D1756839F739AE31FDF10C9911F2",
-        "thumbs/painted_wooden_bench.png": "91ABD026F5754E4FF125AFDF00A58DEEC3288EDF90E69F78FE1B1C74352D8A55"
+        "thumbs/painted_wooden_bench.png": "4749E9644CC260F9D1EA305FBDFA61FE35791C81EA4B72C40E873AE0305AAF39"
       }
     },
     {
@@ -11065,7 +11400,7 @@
         "models/wooden_picnic_table/textures/wooden_picnic_table_top_nor_gl_1k.jpg": "1E65787457F9EDFDD04F1EE3F777AC2D2A9D43BFBBD3CB40C1E086F939BBA419",
         "models/wooden_picnic_table/wooden_picnic_table_1k.gltf": "6B0DD9916FD87DBA2E5BAAD06E20C0BADF68BC68A5761A13854FA9A215C6BD50",
         "models/wooden_picnic_table/wooden_picnic_table.bin": "1EFD51C292843194FBD709452D56D06C9DDC770F43A013DB57CA79BFC2731B01",
-        "thumbs/wooden_picnic_table.png": "2648C81814E13A4AA3997775714FCB7C2FCC4A53E6249B6B82F15CC4932522E4"
+        "thumbs/wooden_picnic_table.png": "086CA70B575650DCEFA1D4B6530FDBDC332FDD2DE60F27FD8C9E435D944588C9"
       }
     },
     {

@@ -158,7 +158,7 @@ Every asset in this library is dedicated to the public domain under [CC0 1.0 Uni
 | Clean Asphalt | `clean_asphalt` | Urban/Roads | Dimitrios Savva | [Poly Haven](https://polyhaven.com/a/clean_asphalt) | CC0 1.0 |
 | Gravel Road | `gravel_road` | Urban/Roads | Amal Kumar | [Poly Haven](https://polyhaven.com/a/gravel_road) | CC0 1.0 |
 
-## Models (70)
+## Models (76)
 
 | Asset | ID | Category | Authors | Source | License |
 |---|---|---|---|---|---|
@@ -192,14 +192,20 @@ Every asset in this library is dedicated to the public domain under [CC0 1.0 Uni
 | Celandine 01 | `celandine_01` | Nature/Plants | Rico Cilliers, Rob Tuytel | [Poly Haven](https://polyhaven.com/a/celandine_01) | CC0 1.0 |
 | Dandelion 01 | `dandelion_01` | Nature/Plants | Rico Cilliers, Rob Tuytel | [Poly Haven](https://polyhaven.com/a/dandelion_01) | CC0 1.0 |
 | Fern 02 | `fern_02` | Nature/Plants | Rico Cilliers, Rob Tuytel | [Poly Haven](https://polyhaven.com/a/fern_02) | CC0 1.0 |
+| Flower Empodium | `flower_empodium` | Nature/Plants | Jenelle van Heerden, Rico Cilliers | [Poly Haven](https://polyhaven.com/a/flower_empodium) | CC0 1.0 |
 | Flower Gazania | `flower_gazania` | Nature/Plants | James Ray Cock, Jenelle van Heerden | [Poly Haven](https://polyhaven.com/a/flower_gazania) | CC0 1.0 |
+| Flower Ursinia | `flower_ursinia` | Nature/Plants | Jenelle van Heerden, Rico Cilliers | [Poly Haven](https://polyhaven.com/a/flower_ursinia) | CC0 1.0 |
 | Grass Bermuda 01 | `grass_bermuda_01` | Nature/Plants | Rico Cilliers | [Poly Haven](https://polyhaven.com/a/grass_bermuda_01) | CC0 1.0 |
 | Grass Medium 01 | `grass_medium_01` | Nature/Plants | Rico Cilliers, Rob Tuytel | [Poly Haven](https://polyhaven.com/a/grass_medium_01) | CC0 1.0 |
 | Grass Medium 02 | `grass_medium_02` | Nature/Plants | Rico Cilliers | [Poly Haven](https://polyhaven.com/a/grass_medium_02) | CC0 1.0 |
 | Moss 01 | `moss_01` | Nature/Plants | Rob Tuytel | [Poly Haven](https://polyhaven.com/a/moss_01) | CC0 1.0 |
 | Nettle Plant | `nettle_plant` | Nature/Plants | Rico Cilliers, Rob Tuytel | [Poly Haven](https://polyhaven.com/a/nettle_plant) | CC0 1.0 |
+| Periwinkle Plant | `periwinkle_plant` | Nature/Plants | Amal Kumar | [Poly Haven](https://polyhaven.com/a/periwinkle_plant) | CC0 1.0 |
+| Shrub 02 | `shrub_02` | Nature/Plants | Rico Cilliers | [Poly Haven](https://polyhaven.com/a/shrub_02) | CC0 1.0 |
+| Shrub 03 | `shrub_03` | Nature/Plants | Rico Cilliers | [Poly Haven](https://polyhaven.com/a/shrub_03) | CC0 1.0 |
 | Shrub 04 | `shrub_04` | Nature/Plants | Rico Cilliers | [Poly Haven](https://polyhaven.com/a/shrub_04) | CC0 1.0 |
 | Shrub Sorrel 01 | `shrub_sorrel_01` | Nature/Plants | Rico Cilliers | [Poly Haven](https://polyhaven.com/a/shrub_sorrel_01) | CC0 1.0 |
+| Weed Plant 02 | `weed_plant_02` | Nature/Plants | Rico Cilliers, Rob Tuytel | [Poly Haven](https://polyhaven.com/a/weed_plant_02) | CC0 1.0 |
 | Wild Rooibos Bush | `wild_rooibos_bush` | Nature/Plants | James Ray Cock, Jenelle van Heerden | [Poly Haven](https://polyhaven.com/a/wild_rooibos_bush) | CC0 1.0 |
 | Boulder 01 | `boulder_01` | Nature/Rock | Rico Cilliers | [Poly Haven](https://polyhaven.com/a/boulder_01) | CC0 1.0 |
 | Coastal Cliff 04 | `coastal_cliff_04` | Nature/Rock | Rico Cilliers, Rob Tuytel | [Poly Haven](https://polyhaven.com/a/coastal_cliff_04) | CC0 1.0 |

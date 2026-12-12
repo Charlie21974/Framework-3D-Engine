@@ -119,6 +119,12 @@ $Curated = @(
     @{ Source = 'polyhaven'; Id = 'dandelion_01'; Kind = 'model'; Category = 'Nature/Plants' }
     @{ Source = 'polyhaven'; Id = 'flower_gazania'; Kind = 'model'; Category = 'Nature/Plants' }
     @{ Source = 'polyhaven'; Id = 'celandine_01'; Kind = 'model'; Category = 'Nature/Plants' }
+    @{ Source = 'polyhaven'; Id = 'shrub_02'; Kind = 'model'; Category = 'Nature/Plants'; Tags = @('bush') }
+    @{ Source = 'polyhaven'; Id = 'shrub_03'; Kind = 'model'; Category = 'Nature/Plants'; Tags = @('bush') }
+    @{ Source = 'polyhaven'; Id = 'flower_empodium'; Kind = 'model'; Category = 'Nature/Plants'; Tags = @('flower') }
+    @{ Source = 'polyhaven'; Id = 'flower_ursinia'; Kind = 'model'; Category = 'Nature/Plants'; Tags = @('flower') }
+    @{ Source = 'polyhaven'; Id = 'periwinkle_plant'; Kind = 'model'; Category = 'Nature/Plants'; Tags = @('flower') }
+    @{ Source = 'polyhaven'; Id = 'weed_plant_02'; Kind = 'model'; Category = 'Nature/Plants' }
     # Nature / Rock models
     @{ Source = 'polyhaven'; Id = 'rock_moss_set_02'; Kind = 'model'; Category = 'Nature/Rock' }
     @{ Source = 'polyhaven'; Id = 'boulder_01'; Kind = 'model'; Category = 'Nature/Rock' }
