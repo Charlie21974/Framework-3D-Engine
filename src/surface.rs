@@ -5,11 +5,94 @@ use wgpu::util::DeviceExt;
 
 use crate::assets::SurfaceMaps;
 
+#[path = "texture/chain.rs"]
+pub(crate) mod chain;
+use crate::assets::TextureImage;
+use chain::{Chain, Spec};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+    mpsc,
+};
+
+static BEFORE: AtomicUsize = AtomicUsize::new(0);
+static AFTER: AtomicUsize = AtomicUsize::new(0);
+pub(crate) fn record_bytes(spec: Spec) {
+    let [a, b] = spec.bytes();
+    BEFORE.fetch_add(a, Ordering::Relaxed);
+    AFTER.fetch_add(b, Ordering::Relaxed);
+}
+impl Drop for Surfaces {
+    fn drop(&mut self) {
+        static PRINT: std::sync::Once = std::sync::Once::new();
+        if std::env::args_os().any(|a| a == "--benchmark") {
+            PRINT.call_once(|| {
+                println!(
+                    "texture_bytes rgba8={} uploaded={}",
+                    BEFORE.load(Ordering::Relaxed),
+                    AFTER.load(Ordering::Relaxed)
+                )
+            })
+        }
+    }
+}
+
+type Key = (usize, bool, Option<u32>);
+struct Job {
+    key: Key,
+    source: Arc<TextureImage>,
+    spec: Spec,
+}
+type CachedView = (std::sync::Weak<TextureImage>, Option<wgpu::TextureView>);
+struct Stream {
+    started: Option<std::time::Instant>,
+    send: mpsc::Sender<Job>,
+    ready: Mutex<mpsc::Receiver<(Key, Option<Chain>)>>,
+    upload: Option<(Key, Chain, wgpu::Texture)>,
+    views: HashMap<Key, CachedView>,
+    waiting: HashMap<Key, Vec<(wgpu::BindGroup, SurfaceMaps)>>,
+}
+impl Stream {
+    fn new() -> Self {
+        let (send, rx) = mpsc::channel::<Job>();
+        let rx = Arc::new(Mutex::new(rx));
+        let (tx, ready) = mpsc::sync_channel(2);
+        for _ in 0..3 {
+            let rx = rx.clone();
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let root = chain::directory();
+                loop {
+                    let Ok(job) = rx.lock().unwrap().recv() else {
+                        break;
+                    };
+                    let chain =
+                        job.spec
+                            .prepare(job.source.source_bytes(), root.as_deref(), || {
+                                job.source.decode().ok()
+                            });
+                    if tx.send((job.key, chain)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        Self {
+            send,
+            ready: Mutex::new(ready),
+            upload: None,
+            views: HashMap::new(),
+            waiting: HashMap::new(),
+            started: None,
+        }
+    }
+}
+
 pub struct Surfaces {
     pub layout: wgpu::BindGroupLayout,
     pub(crate) sampler: wgpu::Sampler,
     defaults: [wgpu::TextureView; 4],
-    textures: HashMap<(usize, bool), wgpu::TextureView>,
+    stream: Stream,
 }
 
 impl Surfaces {
@@ -74,18 +157,75 @@ impl Surfaces {
             layout,
             sampler,
             defaults,
-            textures: HashMap::new(),
+            stream: Stream::new(),
         }
     }
 
     pub fn clear(&mut self) {
-        self.textures.clear();
+        self.stream = Stream::new();
+    }
+
+    pub fn poll(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mut replace: impl FnMut(&wgpu::BindGroup, wgpu::BindGroup),
+    ) {
+        let start = std::time::Instant::now();
+        let mut budget = 4 << 20;
+        while start.elapsed().as_micros() < 1250 && budget > 0 {
+            let mut completed = None;
+            if self.stream.upload.is_none() {
+                let Ok((key, result)) = self.stream.ready.get_mut().unwrap().try_recv() else {
+                    break;
+                };
+                if let Some(chain) = result {
+                    let tex = chain.spec.texture(device);
+                    self.stream.upload = Some((key, chain, tex));
+                } else {
+                    completed = Some(key);
+                    self.stream.views.get_mut(&key).unwrap().1 =
+                        Some(self.defaults[if key.1 { 0 } else { 2 }].clone());
+                }
+            }
+            if let Some((key, chain, tex)) = &mut self.stream.upload {
+                let mut chunk = budget.min(1 << 20);
+                let old = chunk;
+                let done = chain.write(queue, tex, &mut chunk);
+                budget -= old - chunk;
+                if !done {
+                    if old == chunk {
+                        break;
+                    }
+                    continue;
+                }
+                record_bytes(chain.spec);
+                completed = Some(*key);
+                self.stream.views.get_mut(key).unwrap().1 =
+                    Some(tex.create_view(&Default::default()));
+                self.stream.upload = None;
+            }
+            let key = completed.unwrap();
+            for (old, maps) in self.stream.waiting.remove(&key).unwrap_or_default() {
+                let new = self.material(device, queue, &maps);
+                replace(&old, new);
+            }
+            if self.stream.waiting.is_empty()
+                && let Some(start) = self.stream.started.take()
+                && std::env::var_os("FRAMEWORK_TEXTURE_STATS").is_some()
+            {
+                eprintln!(
+                    "Material stream {:.1} ms",
+                    start.elapsed().as_secs_f64() * 1000.
+                );
+            }
+        }
     }
 
     pub fn material(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        _queue: &wgpu::Queue,
         maps: &SurfaceMaps,
     ) -> wgpu::BindGroup {
         let sources = [
@@ -95,21 +235,34 @@ impl Surfaces {
             &maps.occlusion,
         ];
         let maps_enabled = sources.iter().any(|map| map.is_some()) || maps.alpha_cutoff.is_some();
+        let mut pending = None;
         let views: [wgpu::TextureView; 4] = std::array::from_fn(|index| {
             let Some(source) = sources[index] else {
                 return self.defaults[index].clone();
             };
             let srgb = index == 0;
-            let key = (Arc::as_ptr(source) as usize, srgb);
-            self.textures
-                .entry(key)
-                .or_insert_with(|| {
-                    source.decode().map_or_else(
-                        |_| self.defaults[index].clone(),
-                        |image| material_texture(device, queue, image, srgb),
-                    )
-                })
-                .clone()
+            let cutoff = if srgb { maps.alpha_cutoff } else { None };
+            let key = (Arc::as_ptr(source) as usize, srgb, cutoff.map(f32::to_bits));
+            let entry = self.stream.views.entry(key).or_insert_with(|| {
+                let spec = Spec::new(
+                    (source.width, source.height),
+                    device
+                        .features()
+                        .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+                    srgb,
+                    cutoff,
+                );
+                let _ = self.stream.send.send(Job {
+                    key,
+                    source: source.clone(),
+                    spec,
+                });
+                (Arc::downgrade(source), None)
+            });
+            entry.1.clone().unwrap_or_else(|| {
+                pending = Some(key);
+                self.defaults[index].clone()
+            })
         });
         let options = [
             f32::from(maps_enabled),
@@ -126,7 +279,7 @@ impl Surfaces {
             contents: bytemuck::cast_slice(&options),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("PBR material"),
             layout: &self.layout,
             entries: &[
@@ -155,7 +308,18 @@ impl Surfaces {
                     resource: uniform.as_entire_binding(),
                 },
             ],
-        })
+        });
+        if let Some(key) = pending {
+            self.stream
+                .started
+                .get_or_insert_with(std::time::Instant::now);
+            self.stream
+                .waiting
+                .entry(key)
+                .or_default()
+                .push((group.clone(), maps.clone()))
+        }
+        group
     }
 }
 

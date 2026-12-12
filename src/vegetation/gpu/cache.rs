@@ -125,11 +125,9 @@ fn ready_set(known: &HashMap<String, std::ops::Range<usize>>, ids: &[&str]) -> V
 struct Upload {
     id: String,
     variants: Vec<Variant>,
-    maps: [Vec<image::RgbaImage>; 3],
+    maps: [crate::surface::chain::Chain; 3],
     textures: [wgpu::Texture; 3],
     map: usize,
-    level: usize,
-    row: usize,
 }
 
 impl Upload {
@@ -139,79 +137,40 @@ impl Upload {
         id: String,
         model: models::Model,
     ) -> Self {
-        let textures = std::array::from_fn(|i| {
-            let mips = &model.maps[i];
-            let srgb = i == 0;
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("Plant atlas"),
-                size: wgpu::Extent3d {
-                    width: mips[0].width(),
-                    height: mips[0].height(),
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: mips.len() as u32,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: if srgb {
-                    wgpu::TextureFormat::Rgba8UnormSrgb
-                } else {
-                    wgpu::TextureFormat::Rgba8Unorm
-                },
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            })
+        use crate::surface::chain::{Spec, directory};
+        let bc = device
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+        let root = directory();
+        let mut images = model.maps.into_iter();
+        let maps: [_; 3] = std::array::from_fn(|i| {
+            let img = images.next().unwrap();
+            let spec = Spec::new(
+                img.dimensions(),
+                bc,
+                i == 0,
+                (i == 0).then_some(model.cutoff),
+            );
+            spec.prepare(&img, root.as_deref(), || Some(img.clone()))
+                .unwrap()
         });
+        let textures = std::array::from_fn(|i| maps[i].spec.texture(device));
         Self {
             id,
             variants: Self::meshes(device, layout, &textures, model.variants, model.cutoff),
-            maps: model.maps,
+            maps,
             textures,
             map: 0,
-            level: 0,
-            row: 0,
         }
     }
-
     fn write_chunk(&mut self, queue: &wgpu::Queue) -> bool {
-        // Complete the small tail mips in the same chunk.
-        let mut remaining = 1 << 20;
+        let mut budget = 1 << 20;
         while self.map < 3 {
-            let pixels = &self.maps[self.map][self.level];
-            let stride = pixels.width() as usize * 4;
-            if remaining < stride {
+            if !self.maps[self.map].write(queue, &self.textures[self.map], &mut budget) {
                 return false;
             }
-            let y = self.row;
-            let rows = (remaining / stride).min(pixels.height() as usize - y);
-            let mut dst = self.textures[self.map].as_image_copy();
-            dst.mip_level = self.level as u32;
-            dst.origin.y = y as u32;
-            queue.write_texture(
-                dst,
-                &pixels.as_raw()[y * stride..(y + rows) * stride],
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(stride as u32),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    width: pixels.width(),
-                    height: rows as u32,
-                    depth_or_array_layers: 1,
-                },
-            );
-
-            self.row += rows;
-            remaining -= rows * stride;
-            if self.row == pixels.height() as usize {
-                self.maps[self.map][self.level] = Default::default();
-                self.row = 0;
-                self.level += 1;
-                if self.level == self.maps[self.map].len() {
-                    self.map += 1;
-                    self.level = 0;
-                }
-            }
+            crate::surface::record_bytes(self.maps[self.map].spec);
+            self.map += 1;
         }
         true
     }
