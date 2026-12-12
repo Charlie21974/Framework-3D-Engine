@@ -71,7 +71,7 @@ impl Bounds {
 }
 
 pub struct Frustum {
-    planes: [Vec4; 6],
+    pub(crate) planes: [Vec4; 6],
 }
 
 impl Frustum {
@@ -103,30 +103,21 @@ impl Frustum {
     }
 }
 
-const LOD_ENTER_PIXELS: f32 = 48.0;
-const LOD_EXIT_PIXELS: f32 = 64.0;
+/// Preserve the 48/64 hysteresis ratio independently at every LOD boundary.
+pub fn level(chain: &crate::lod::LodChain, pixels: f32, previous: usize) -> usize {
+    chain
+        .level_for(pixels)
+        .max(previous.min(chain.level_for(pixels * 0.75)))
+}
 
-/// Estimate the projected diameter of a sphere enclosing the world-space box.
-/// Use unscaled viewport pixels so adaptive resolution cannot toggle geometry detail.
-pub fn low_detail(
-    bounds: Bounds,
-    eye: Vec3,
-    projection_y_scale: f32,
-    native_height: u32,
-    previous_low: bool,
-) -> bool {
+pub fn diameter(bounds: Bounds, eye: Vec3, scale: f32) -> f32 {
     let radius = bounds.extent().length();
     let nearest = bounds.center().distance(eye) - radius;
-    if nearest <= 0.0 || native_height == 0 || !radius.is_finite() {
-        return false;
-    }
-    let pixels = radius * projection_y_scale.abs() * native_height as f32 / nearest;
-    let threshold = if previous_low {
-        LOD_EXIT_PIXELS
+    if nearest <= 0. || scale <= 0. {
+        f32::INFINITY
     } else {
-        LOD_ENTER_PIXELS
-    };
-    pixels < threshold
+        radius * scale / nearest
+    }
 }
 
 #[cfg(test)]
@@ -202,7 +193,24 @@ mod tests {
     #[test]
     fn projected_size_switches_by_distance_with_hysteresis() {
         let bounds = around(Vec3::ZERO, 0.5);
-        let low = |distance, previous| low_detail(bounds, Vec3::Z * distance, 2.605, 800, previous);
+        let geometry = crate::geometry::Geometry::new();
+        let (kind, mesh) = geometry
+            .meshes
+            .iter()
+            .find(|(k, _)| *k == crate::geometry::MeshKind::Sphere)
+            .unwrap();
+        let mut chain = crate::lod::lod_chain(*kind, mesh);
+        chain.thresholds = vec![48., 24., 12.];
+        let low = |distance, previous: bool| {
+            level(
+                &chain,
+                diameter(bounds, Vec3::Z * distance, 2.605 * 800.),
+                usize::from(previous),
+            ) > 0
+        };
+        assert_eq!(level(&chain, 14., 3), 3);
+        assert_eq!(level(&chain, 16., 3), 2);
+        assert_eq!(level(&chain, 64., 3), 0);
         assert!(!low(0.5, false));
         assert!(!low(34.0, false));
         assert!(low(34.0, true));

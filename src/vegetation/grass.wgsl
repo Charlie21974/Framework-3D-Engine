@@ -83,27 +83,26 @@ fn bezier_tangent(p0: vec3<f32>, p1: vec3<f32>, p2: vec3<f32>, t: f32) -> vec3<f
 
 @vertex
 fn grass_vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Plant {
+    return shade_blade(vertex, grass_placement(instance));
+}
+
+@vertex
+fn compact_vs(@builtin(vertex_index) vertex:u32, @location(0) root_alive:vec4f,
+    @location(1) mask_distance:vec2f, @location(2) seed:u32) -> Plant {
+    return shade_blade(vertex, Blade(root_alive.xyz, root_alive.w, mask_distance.x, mask_distance.y, seed, 0u));
+}
+
+fn shade_blade(vertex:u32, placement:Blade) -> Plant {
+    if placement.alive <= 0.02 {return hidden_plant();}
     let segments = max(vertex >> 8u, 1u);
     let local = vertex & 255u;
-    let tile = instance >> 16u;
-    let blade = instance & 0xffffu;
-    let tiles_x = max(u32(veg.grass_tile.w), 1u);
-    let cell = vec2<f32>(f32(tile % tiles_x), f32(tile / tiles_x));
-    var random = Random(noise_hash(tile * 0x9e3779b1u ^ noise_hash(blade ^ u32(veg.grass_tip.w))));
-    let root_xz = veg.grass_tile.xy + (cell + vec2<f32>(next_unit(&random), next_unit(&random))) * veg.grass_tile.z;
-    if !inside_terrain(root_xz) {
-        return hidden_plant();
-    }
-    let root = vec3<f32>(root_xz.x, terrain_height(root_xz), root_xz.y);
-    let eye_distance = length(frame.eye.xyz - root);
-    let mask = terrain_mask(root_xz).r;
-    let threshold = next_unit(&random) * 0.88;
+    let root = placement.root;
+    let root_xz = root.xz;
+    let mask = placement.mask;
+    let alive = placement.alive;
+    let eye_distance = placement.eye_distance;
     let near = veg.grass_lod.y;
-    let alive = presence(blade, veg.grass_lod.x, eye_distance, near, veg.grass_lod.z, mask, threshold);
-    if alive <= 0.02 {
-        return hidden_plant();
-    }
-
+    var random = Random(placement.seed);
     let size_random = next_unit(&random);
     let height = mix(veg.grass_shape.x, veg.grass_shape.y, size_random * size_random)
         * mix(0.55, 1.0, mask) * mix(0.35, 1.0, alive);

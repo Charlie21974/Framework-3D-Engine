@@ -90,3 +90,36 @@ fn scatter_placement(instance: u32, layer: u32) -> Placement {
     let tint = mix(0.8, 1.15, next_unit(&random));
     return Placement(root, scale, yaw, tint, instance_seed);
 }
+
+struct Blade {
+    root:vec3f,
+    alive:f32,
+    mask:f32,
+    eye_distance:f32,
+    seed:u32,
+    padding:u32,
+}
+
+// Resume the exact random sequence in the vertex shader after thinning.
+fn grass_placement(instance:u32) -> Blade {
+    let tile = instance >> 16u;
+    let blade = instance & 0xffffu;
+    let tiles_x = max(u32(veg.grass_tile.w), 1u);
+    let cell = vec2<f32>(f32(tile % tiles_x), f32(tile / tiles_x));
+    var random = Random(noise_hash(tile * 0x9e3779b1u ^ noise_hash(blade ^ u32(veg.grass_tip.w))));
+    let root_xz = veg.grass_tile.xy + (cell + vec2<f32>(next_unit(&random), next_unit(&random))) * veg.grass_tile.z;
+    if !inside_terrain(root_xz) {
+        return Blade();
+    }
+    let root = vec3<f32>(root_xz.x, terrain_height(root_xz), root_xz.y);
+    let eye_distance = length(veg.eye.xyz - root);
+    let mask = terrain_mask(root_xz).r;
+    let threshold = next_unit(&random) * 0.88;
+    let near = veg.grass_lod.y;
+    let alive = presence(blade, veg.grass_lod.x, eye_distance, near, veg.grass_lod.z, mask, threshold);
+    if alive <= 0.02 {
+        return Blade();
+    }
+
+    return Blade(root, alive, mask, eye_distance, random.state, 0u);
+}

@@ -8,6 +8,7 @@ use eframe::{
 use glam::{Mat3, Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
+mod cull;
 mod graph;
 mod skinned;
 
@@ -15,14 +16,15 @@ use crate::{
     ao::{ScreenFrame, ScreenSpace},
     assets::{Asset, SurfaceMaps},
     environment::Environment,
-    geometry::{Geometry, Mesh, MeshKind, reduced_mesh},
+    geometry::{Geometry, Mesh, MeshKind},
     gpu_timer::{GpuTimer, render_stamp},
     graphics::{AmbientOcclusion, RenderStats, Settings, ShadowFilter},
+    lod::{self, LodChain, MAX_LEVELS},
     postfx::{DISPLAY_FORMAT, PostFrame, PostProcess},
     scene::Scene,
     shadow::{self, CameraFrustum, Cascade, MAX_CASCADES, StableRange},
     surface::Surfaces,
-    visibility::{Bounds, Frustum, low_detail},
+    visibility::{Bounds, Frustum, diameter, level},
 };
 
 /// Scene-linear color target of the forward pass.
@@ -79,7 +81,7 @@ struct FrameUniform {
     cloud_shadow_map: [f32; 4],
 }
 
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Pod, Zeroable, PartialEq)]
 #[repr(C)]
 struct Instance {
     model: [[f32; 4]; 4],
@@ -112,11 +114,19 @@ impl MeshBuffers {
     }
 }
 
+// Concatenated ranges let one multi-draw share vertex/index bindings.
+// Keep full.vertices individually addressable for imported skinning sources.
+struct Levels {
+    chain: LodChain,
+    packed: MeshBuffers,
+    ranges: Vec<Range<u32>>,
+}
+
 struct GpuMesh {
     kind: MeshKind,
     bounds: Bounds,
     full: MeshBuffers,
-    reduced: Option<MeshBuffers>,
+    reduced: Option<Levels>,
     material: wgpu::BindGroup,
     /// Alpha-masked materials need a fragment stage in depth-only passes.
     alpha_tested: bool,
@@ -126,26 +136,70 @@ impl GpuMesh {
     fn new(
         device: &wgpu::Device,
         kind: MeshKind,
-        mesh: &Mesh,
+        mesh: &std::sync::Arc<Mesh>,
         material: wgpu::BindGroup,
         alpha_tested: bool,
     ) -> Self {
+        let chain = lod::lod_chain(kind, mesh);
+        let mut bounds = Bounds::from_mesh(mesh).expect("GPU mesh has positions");
+        let (full, reduced) = if chain.levels.len() > 1 {
+            let mut all = Mesh::default();
+            let mut ranges = Vec::with_capacity(chain.levels.len());
+            for m in &chain.levels {
+                let base = all.vertices.len() as u32;
+                let start = all.indices.len() as u32;
+                all.vertices.extend_from_slice(&m.vertices);
+                all.indices.extend(m.indices.iter().map(|i| i + base));
+                ranges.push(start..all.indices.len() as u32);
+                bounds = bounds.union(Bounds::from_mesh(m).unwrap());
+            }
+            let packed = MeshBuffers::new(device, &all);
+            let vertices = if matches!(kind, MeshKind::Imported { .. }) {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Skin source"),
+                    contents: bytemuck::cast_slice(&mesh.vertices),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+            } else {
+                packed.vertices.clone()
+            };
+            let full = MeshBuffers {
+                vertices,
+                indices: packed.indices.clone(),
+                index_count: mesh.indices.len() as u32,
+            };
+            (
+                full,
+                Some(Levels {
+                    chain,
+                    packed,
+                    ranges,
+                }),
+            )
+        } else {
+            (MeshBuffers::new(device, mesh), None)
+        };
         Self {
             kind,
-            bounds: Bounds::from_mesh(mesh).expect("GPU mesh has positions"),
-            full: MeshBuffers::new(device, mesh),
-            reduced: reduced_mesh(kind, mesh).map(|lod| MeshBuffers::new(device, &lod)),
+            bounds,
+            full,
+            reduced,
             material,
             alpha_tested,
         }
     }
-
-    fn buffers(&self, low: bool) -> &MeshBuffers {
-        if low && let Some(reduced) = &self.reduced {
-            reduced
-        } else {
-            &self.full
-        }
+    fn levels(&self) -> usize {
+        self.reduced.as_ref().map_or(1, |l| l.ranges.len())
+    }
+    fn range(&self, i: usize) -> Range<u32> {
+        self.reduced
+            .as_ref()
+            .map_or(0..self.full.index_count, |l| l.ranges[i].clone())
+    }
+    fn bind(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let buffers = self.reduced.as_ref().map_or(&self.full, |l| &l.packed);
+        pass.set_vertex_buffer(0, buffers.vertices.slice(..));
+        pass.set_index_buffer(buffers.indices.slice(..), wgpu::IndexFormat::Uint32);
     }
 }
 
@@ -209,7 +263,34 @@ impl Batches {
     }
 }
 
+fn parallel<T: Send>(items: &mut [T], f: impl Fn(usize, &mut T) + Sync) {
+    if items.len() < 2048 {
+        for (i, item) in items.iter_mut().enumerate() {
+            f(i, item);
+        }
+        return;
+    }
+    let chunk = items.len().div_ceil(4);
+    std::thread::scope(|scope| {
+        for (j, part) in items.chunks_mut(chunk).enumerate() {
+            let f = &f;
+            scope.spawn(move || {
+                for (i, item) in part.iter_mut().enumerate() {
+                    f(j * chunk + i, item);
+                }
+            });
+        }
+    });
+}
+
+#[derive(Clone, Copy)]
 struct Candidate {
+    root: bool,
+    transform: crate::scene::Transform,
+    local: Bounds,
+    instance: Instance,
+    casts: [bool; MAX_CASCADES],
+    lod: usize,
     entity: usize,
     mesh: usize,
     model: Mat4,
@@ -293,7 +374,33 @@ pub struct SkyLighting {
     pub ambient_sh: [Vec3; 9],
 }
 
+// Scene has no revision counter. Compare render-relevant root properties
+// directly. Hierarchies, graphs and deformed meshes take the update path.
+#[derive(PartialEq)]
+struct RootKey {
+    id: u32,
+    kind: Option<MeshKind>,
+    hidden: bool,
+    selected: bool,
+    transform: crate::scene::Transform,
+    material: crate::scene::Material,
+}
+impl RootKey {
+    fn read(e: &crate::scene::Entity, selected: Option<u32>) -> Self {
+        Self {
+            id: e.id,
+            kind: e.mesh,
+            hidden: e.hidden,
+            selected: selected == Some(e.id),
+            transform: e.transform,
+            material: e.material,
+        }
+    }
+}
 pub struct Renderer {
+    roots: Vec<RootKey>,
+    last_light: Option<Mat4>,
+    reuse_inputs: bool,
     vegetation: crate::vegetation::gpu::VegetationRenderer,
     state: RenderState,
     adapter_name: String,
@@ -319,8 +426,9 @@ pub struct Renderer {
     mesh_indices: HashMap<MeshKind, usize>,
     skinned: HashMap<u32, usize>,
     graphs: graph::Cache,
-    lod_history: HashMap<u32, bool>,
-    candidates: Vec<Candidate>,
+    gpu: Option<cull::Culling>,
+    lod_history: HashMap<u32, usize>,
+    candidates: Vec<Option<Candidate>>,
     caster_bounds: Vec<Bounds>,
     instances: Vec<Instance>,
     batches: Batches,
@@ -567,6 +675,7 @@ impl Renderer {
         let instance_buffer = create_instance_buffer(device, instance_capacity);
         let vegetation = crate::vegetation::gpu::VegetationRenderer::new(
             device,
+            state.adapter.get_downlevel_capabilities().flags,
             &caster_layout,
             &frame_layout,
             &lighting_layout,
@@ -576,7 +685,11 @@ impl Renderer {
         let timer = GpuTimer::new(device, &state.queue);
 
         Self {
+            roots: vec![],
+            last_light: None,
+            reuse_inputs: false,
             vegetation,
+            gpu: cull::Culling::new(&state),
             state,
             adapter_name,
             frame_uniform,
@@ -646,13 +759,18 @@ impl Renderer {
     }
 
     pub fn register_mesh(&mut self, kind: MeshKind, mesh: &Mesh, maps: &SurfaceMaps) {
+        self.roots.clear();
         self.clear_skinned();
 
         let material = self
             .surfaces
             .material(&self.state.device, &self.state.queue, maps);
         let alpha_tested = maps.alpha_cutoff.is_some();
-        let gpu = GpuMesh::new(&self.state.device, kind, mesh, material, alpha_tested);
+        let owned = std::sync::Arc::new(Mesh {
+            vertices: mesh.vertices.clone(),
+            indices: mesh.indices.clone(),
+        });
+        let gpu = GpuMesh::new(&self.state.device, kind, &owned, material, alpha_tested);
         if let Some(&index) = self.mesh_indices.get(&kind) {
             self.meshes[index] = gpu;
         } else {
@@ -663,6 +781,7 @@ impl Renderer {
 
     /// Drops imported meshes and per-scene history, for example when another scene opens.
     pub fn clear_imported_meshes(&mut self) {
+        self.roots.clear();
         self.clear_skinned();
         self.meshes
             .retain(|mesh| !matches!(mesh.kind, MeshKind::Imported { .. }));
@@ -895,7 +1014,8 @@ impl Renderer {
             self.lighting_dirty = false;
         }
 
-        self.upload_instances(&view, shadow_frame.as_ref());
+        self.upload_instances(&view, shadow_frame.as_ref(), light_view);
+        let occlusion = settings.culling && self.gpu.as_ref().is_some_and(|g| g.active());
 
         let device = &self.state.device;
         let queue = &self.state.queue;
@@ -1077,12 +1197,16 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Framework viewport"),
         });
+        if let Some(gpu) = &mut self.gpu {
+            gpu.encode(&mut encoder, targets, false, occlusion, &mut stamps);
+        }
         self.vegetation.prepare(
             device,
             queue,
             &mut encoder,
             &mut stamps,
             &crate::vegetation::gpu::VegetationView {
+                culling: settings.culling,
                 cascades: shadow_frame
                     .as_ref()
                     .map_or(&[], |frame| frame.cascades.as_slice()),
@@ -1116,6 +1240,7 @@ impl Renderer {
                 self.draw_meshes(
                     &mut pass,
                     &self.cascade_batches[index],
+                    index + 1,
                     1,
                     Some([&self.caster_pipeline, &self.caster_alpha_pipeline]),
                 );
@@ -1141,7 +1266,7 @@ impl Renderer {
             }
         }
 
-        if prepass {
+        if prepass || occlusion {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Depth prepass"),
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1159,6 +1284,7 @@ impl Renderer {
             self.draw_meshes(
                 &mut pass,
                 &self.batches,
+                0,
                 3,
                 Some([&pipelines.depth, &pipelines.depth_alpha]),
             );
@@ -1167,6 +1293,12 @@ impl Renderer {
                 pass.set_bind_group(0, &self.frame_group, &[]);
                 extras.draw_depth(&mut pass);
             }
+        }
+        if occlusion {
+            self.gpu
+                .as_mut()
+                .unwrap()
+                .encode(&mut encoder, targets, true, true, &mut stamps);
         }
         if prepass {
             self.screen_space.encode(&mut encoder, &mut stamps);
@@ -1181,7 +1313,7 @@ impl Renderer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth,
                     depth_ops: Some(wgpu::Operations {
-                        load: if prepass {
+                        load: if prepass || occlusion {
                             wgpu::LoadOp::Load
                         } else {
                             wgpu::LoadOp::Clear(1.0)
@@ -1195,7 +1327,7 @@ impl Renderer {
             });
             self.bind_forward_groups(&mut pass);
             pass.set_pipeline(&pipelines.mesh);
-            self.draw_meshes(&mut pass, &self.batches, 3, None);
+            self.draw_meshes(&mut pass, &self.batches, 0, 3, None);
             self.draw_graphs(&mut pass, &self.batches, graph::Pass::Forward);
             self.vegetation.draw(&mut pass, sample_count);
             if let Some(extras) = &self.extras {
@@ -1343,52 +1475,130 @@ impl Renderer {
 
     /// Collects drawable entities and returns the world bounds of the camera-visible ones.
     fn prepare_candidates(&mut self, view: &View<'_>, light_view: Mat4) -> Option<Bounds> {
-        self.candidates.clear();
-        self.caster_bounds.clear();
+        let scene = view.scene;
+        let static_roots = self.gpu.is_some()
+            && self.skinned.is_empty()
+            && scene.entities.iter().all(|e| {
+                e.parent.is_none()
+                    && !e
+                        .components
+                        .contains_key(crate::material_graph::component::KEY)
+            });
+        self.reuse_inputs = static_roots
+            && self.gpu.as_ref().is_some_and(|g| g.active())
+            && self.roots.len() == scene.entities.len()
+            && self
+                .roots
+                .iter()
+                .zip(&scene.entities)
+                .all(|(key, e)| *key == RootKey::read(e, view.selected));
+        let same_light = self.last_light == Some(light_view);
+        self.last_light = Some(light_view);
+        if self.reuse_inputs && same_light {
+            let frustum = Frustum::from_matrix(view.view_projection);
+            return self
+                .candidates
+                .iter()
+                .flatten()
+                .map(|c| c.bounds)
+                .filter(|b| frustum.intersects(*b))
+                .reduce(Bounds::union);
+        }
+        self.roots.clear();
+        if static_roots {
+            self.roots.extend(
+                scene
+                    .entities
+                    .iter()
+                    .map(|e| RootKey::read(e, view.selected)),
+            );
+        }
+        self.candidates.resize(scene.entities.len(), None);
         let frustum = Frustum::from_matrix(view.view_projection);
-        let mut receivers: Option<Bounds> = None;
-        for (entity, node) in view.scene.entities.iter().enumerate() {
-            if !view.scene.is_visible(node.id) {
-                continue;
+        let meshes = &self.meshes;
+        let skinned = &self.skinned;
+        let indices = &self.mesh_indices;
+        let selected = view.selected;
+        parallel(&mut self.candidates, |entity, slot| {
+            let node = &scene.entities[entity];
+            let old = slot.take();
+            if node.hidden || (node.parent.is_some() && !scene.is_visible(node.id)) {
+                return;
             }
             let Some(mesh) = node
                 .mesh
                 .and_then(|kind| {
-                    self.skinned
+                    skinned
                         .get(&node.id)
-                        .filter(|&&i| self.meshes[i].kind == kind)
-                        .or_else(|| self.mesh_indices.get(&kind))
+                        .filter(|&&i| meshes[i].kind == kind)
+                        .or_else(|| indices.get(&kind))
                 })
                 .copied()
             else {
-                continue;
+                return;
             };
-            let model = view.scene.world_matrix(node.id);
-            if !model.is_finite() || Mat3::from_mat4(model).determinant().abs() <= 1e-8 {
-                continue;
-            }
-            let bounds = self.meshes[mesh].bounds.transformed(model);
-            let visible = frustum.intersects(bounds);
-            if visible {
-                receivers = Some(receivers.map_or(bounds, |previous| previous.union(bounds)));
-            }
-            let light_bounds = bounds.transformed(light_view);
-            self.caster_bounds.push(light_bounds);
-            self.candidates.push(Candidate {
+            let local = meshes[mesh].bounds;
+            let (model, bounds, normal) = if let Some(c) = old.filter(|c| {
+                node.parent.is_none() && c.transform == node.transform && c.local == local && c.root
+            }) {
+                (c.model, c.bounds, c.instance.normal)
+            } else {
+                let model = if node.parent.is_none() {
+                    node.transform.matrix()
+                } else {
+                    scene.world_matrix(node.id)
+                };
+                let linear = Mat3::from_mat4(model);
+                if !model.is_finite() || linear.determinant().abs() <= 1e-8 {
+                    return;
+                }
+                (
+                    model,
+                    local.transformed(model),
+                    linear.inverse().transpose().to_cols_array_2d(),
+                )
+            };
+            let [r, g, b] = node.material.color;
+            let highlight = if node.parent.is_none() {
+                selected == Some(node.id)
+            } else {
+                is_selected(scene, node.id, selected)
+            };
+            let instance = Instance {
+                model: model.to_cols_array_2d(),
+                normal,
+                color_metallic: [r, g, b, node.material.metallic],
+                roughness_selected: [node.material.roughness, f32::from(highlight)],
+            };
+            *slot = Some(Candidate {
+                root: node.parent.is_none(),
+                transform: node.transform,
+                local,
                 entity,
                 mesh,
                 model,
                 bounds,
-                light_bounds,
-                visible,
+                visible: frustum.intersects(bounds),
+                light_bounds: bounds.transformed(light_view),
+                instance,
+                casts: [false; MAX_CASCADES],
+                lod: 0,
             });
+        });
+        self.caster_bounds.clear();
+        let mut receivers: Option<Bounds> = None;
+        for c in self.candidates.iter().flatten() {
+            self.caster_bounds.push(c.light_bounds);
+            if c.visible {
+                receivers = Some(receivers.map_or(c.bounds, |b| b.union(c.bounds)));
+            }
         }
         receivers
     }
 
-    fn upload_instances(&mut self, view: &View<'_>, shadows: Option<&ShadowFrame>) {
+    fn upload_instances(&mut self, view: &View<'_>, shadows: Option<&ShadowFrame>, light: Mat4) {
         let settings = view.settings;
-        let groups = self.meshes.len() * 2;
+        let groups = self.meshes.len() * MAX_LEVELS;
         self.graphs.begin_frame();
         self.batches.clear(groups);
         for batches in &mut self.cascade_batches {
@@ -1397,52 +1607,90 @@ impl Renderer {
         self.stats = RenderStats::default();
         let projection_scale = view.view_projection.row(1).truncate().length();
         let cascades = shadows.map_or(&[][..], |frame| frame.cascades.as_slice());
-        for candidate in &self.candidates {
-            let camera_visible = candidate.visible || !settings.culling;
-            // Each cascade draws casters that overlap its light-space box and cover at least
-            // half a texel; smaller ones cannot change the filtered result.
-            let mut casts = [false; MAX_CASCADES];
-            let extent = candidate.light_bounds.extent();
-            let footprint = extent.x.max(extent.y) * 2.0;
-            for (index, cascade) in cascades.iter().enumerate() {
-                casts[index] = footprint >= cascade.texel_size * 0.5
-                    && (!settings.culling || cascade.receives_from(candidate.light_bounds));
+        if self.reuse_inputs {
+            self.graphs.end_frame();
+            self.gpu.as_mut().unwrap().prepare(
+                &self.state,
+                self.targets.as_ref().unwrap(),
+                &self.meshes,
+                view,
+                light,
+                cascades,
+                &mut self.stats,
+            );
+            return;
+        }
+        let scene = view.scene;
+        let gpu = self.gpu.as_mut();
+        let enabled = gpu
+            .is_some_and(|g| g.begin(self.candidates.len(), self.meshes.len(), &self.state.device));
+        let meshes = &self.meshes;
+        let history = &self.lod_history;
+        let scale = projection_scale * view.native_size[1] as f32;
+        let eye = view.eye;
+        if !enabled || self.roots.is_empty() {
+            parallel(&mut self.candidates, |_, slot| {
+                let Some(candidate) = slot else {
+                    return;
+                };
+                let entity = &scene.entities[candidate.entity];
+                if enabled
+                    && !entity
+                        .components
+                        .contains_key(crate::material_graph::component::KEY)
+                {
+                    return;
+                }
+                let extent = candidate.light_bounds.extent();
+                let footprint = extent.x.max(extent.y) * 2.;
+                for (index, cascade) in cascades.iter().enumerate() {
+                    candidate.casts[index] = footprint >= cascade.texel_size * 0.5
+                        && (!settings.culling || cascade.receives_from(candidate.light_bounds));
+                }
+                let pixels = diameter(candidate.bounds, eye, scale);
+                if candidate.instance.roughness_selected[1] == 0. {
+                    if settings.culling && pixels < 1.25 {
+                        candidate.visible = false;
+                    }
+                    if settings.lod
+                        && let Some(lods) = &meshes[candidate.mesh].reduced
+                    {
+                        candidate.lod = level(
+                            &lods.chain,
+                            pixels,
+                            history.get(&entity.id).copied().unwrap_or_default(),
+                        );
+                    }
+                }
+            });
+        }
+        for candidate in self.candidates.iter().flatten() {
+            let entity = &scene.entities[candidate.entity];
+            let mesh = &self.meshes[candidate.mesh];
+            if enabled
+                && !entity
+                    .components
+                    .contains_key(crate::material_graph::component::KEY)
+            {
+                self.gpu
+                    .as_mut()
+                    .unwrap()
+                    .inputs
+                    .push(cull::Input::new(candidate, mesh, entity.id));
+                continue;
             }
+            let casts = candidate.casts;
+            let camera_visible = candidate.visible || !settings.culling;
             if !camera_visible {
                 self.stats.culled += 1;
             }
             if !camera_visible && !casts.contains(&true) {
                 continue;
             }
-            let entity = &view.scene.entities[candidate.entity];
-            let mesh = &self.meshes[candidate.mesh];
-            let selected = is_selected(view.scene, entity.id, view.selected);
-            let reduced = if settings.lod && !selected && mesh.reduced.is_some() {
-                let previous = self.lod_history.entry(entity.id).or_default();
-                *previous = low_detail(
-                    candidate.bounds,
-                    view.eye,
-                    projection_scale,
-                    view.native_size[1],
-                    *previous,
-                );
-                *previous
-            } else {
-                false
-            };
-            let normal = Mat3::from_mat4(candidate.model)
-                .inverse()
-                .transpose()
-                .to_cols_array_2d();
-            let material = &entity.material;
-            let [r, g, b] = material.color;
-            let instance = Instance {
-                model: candidate.model.to_cols_array_2d(),
-                normal,
-                color_metallic: [r, g, b, material.metallic],
-                roughness_selected: [material.roughness, f32::from(selected)],
-            };
-            let batch = candidate.mesh * 2 + usize::from(reduced);
+            let lod = candidate.lod;
+            self.lod_history.insert(entity.id, lod);
+            let instance = candidate.instance;
+            let batch = candidate.mesh * MAX_LEVELS + lod;
             let graph = if entity.components.is_empty() {
                 None
             } else {
@@ -1469,8 +1717,8 @@ impl Renderer {
             if camera_visible {
                 self.batches.push(graph, batch, instance);
                 self.stats.visible += 1;
-                self.stats.lod += usize::from(reduced);
-                self.stats.triangles += u64::from(mesh.buffers(reduced).index_count / 3);
+                self.stats.lod += usize::from(lod > 0);
+                self.stats.triangles += (mesh.range(lod).len() / 3) as u64;
             }
             for (index, casts) in casts.into_iter().enumerate() {
                 if casts {
@@ -1493,6 +1741,17 @@ impl Renderer {
             .filter(|range| !range.is_empty())
             .count()
             + self.batches.graphs.len();
+        if let Some(gpu) = &mut self.gpu {
+            gpu.prepare(
+                &self.state,
+                self.targets.as_ref().unwrap(),
+                &self.meshes,
+                view,
+                light,
+                cascades,
+                &mut self.stats,
+            );
+        }
         if self.instances.len() > self.instance_capacity {
             self.instance_capacity = self.instances.len().next_power_of_two();
             self.instance_buffer =
@@ -1513,16 +1772,20 @@ impl Renderer {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         batches: &Batches,
+        stage: usize,
         material_group: u32,
         pipelines: Option<[&wgpu::RenderPipeline; 2]>,
     ) {
+        if let Some(gpu) = &self.gpu {
+            gpu.draw(pass, &self.meshes, stage, material_group, pipelines);
+        }
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
         let mut bound = None;
         for (index, batch) in batches.ranges.iter().enumerate() {
             if batch.is_empty() {
                 continue;
             }
-            let asset = &self.meshes[index / 2];
+            let asset = &self.meshes[index / MAX_LEVELS];
             if let Some(pipelines) = pipelines {
                 let alpha = asset.alpha_tested;
                 if bound != Some(alpha) {
@@ -1531,10 +1794,8 @@ impl Renderer {
                 }
             }
             pass.set_bind_group(material_group, &asset.material, &[]);
-            let mesh = asset.buffers(index % 2 == 1);
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, batch.clone());
+            asset.bind(pass);
+            pass.draw_indexed(asset.range(index % MAX_LEVELS), 0, batch.clone());
         }
     }
 }
