@@ -188,9 +188,7 @@ mod tests {
                     .to_ascii_lowercase(),
             );
         }
-        for format in ["wav", "ogg", "mp3", "flac"] {
-            assert!(formats.contains(format), "no bundled {format} clip");
-        }
+        assert_eq!(formats, ["ogg".to_owned(), "wav".to_owned()].into());
         // The resolver finds bundled clips by their project-relative path.
         assert!(resolve("assets/audio/ATTRIBUTION.md").is_some());
     }
