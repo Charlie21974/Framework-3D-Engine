@@ -1,3 +1,7 @@
+#[allow(
+    dead_code,
+    reason = "superseded by the dockable ui::content panel; kept for its owner"
+)]
 mod asset_browser;
 mod assets;
 mod behaviours;
@@ -23,6 +27,7 @@ mod shadow;
 mod showcase;
 mod storage;
 mod surface;
+mod ui;
 mod visibility;
 
 use std::{
@@ -35,7 +40,6 @@ use eframe::egui::{self, Key, PointerButton, TextureId};
 use glam::{Vec2, Vec3};
 
 use crate::{
-    asset_browser::AssetBrowser,
     assets::Asset,
     camera::Camera,
     edit::NewEntity,
@@ -51,7 +55,35 @@ use crate::{
     render::{Renderer, View},
     runtime::{Input, Runtime, World},
     scene::{Material, Scene, Transform},
+    ui::{console::Severity, content::ContentBrowser, workspace::Preset},
 };
+
+/// Window-capture options handled here so `launch.rs` stays untouched.
+#[derive(Default)]
+struct UiArgs {
+    /// `--capture-ui OUT.png`: save the whole window (UI included) and exit.
+    capture: Option<PathBuf>,
+    /// `--layout NAME`: start from a workspace preset.
+    layout: Option<Preset>,
+}
+
+impl UiArgs {
+    /// Remove this module's flags from `args`. None if one is malformed.
+    fn extract(args: &mut Vec<String>) -> Option<Self> {
+        let mut parsed = Self::default();
+        let mut rest = Vec::new();
+        let mut iter = std::mem::take(args).into_iter();
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "--capture-ui" => parsed.capture = Some(PathBuf::from(iter.next()?)),
+                "--layout" => parsed.layout = Some(Preset::parse(&iter.next()?)?),
+                _ => rest.push(arg),
+            }
+        }
+        *args = rest;
+        Some(parsed)
+    }
+}
 
 struct FrameworkEngine {
     editor: Editor,
@@ -66,7 +98,7 @@ struct FrameworkEngine {
     benchmark: Option<Benchmark>,
     benchmark_orbit: bool,
     project: Project,
-    browser: AssetBrowser,
+    browser: ContentBrowser,
     gizmo: Gizmo,
     gizmo_mode: Mode,
     closing: bool,
@@ -83,12 +115,15 @@ struct FrameworkEngine {
     /// The editor camera from before Play, restored on Stop.
     play_camera: Option<Camera>,
     last_tick: Option<Instant>,
+    ui_capture: Option<PathBuf>,
+    ui_frames: u32,
 }
 
 impl FrameworkEngine {
     fn new(
         cc: &eframe::CreationContext<'_>,
         launch: Launch,
+        ui_args: UiArgs,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let state = cc
             .wgpu_render_state
@@ -116,7 +151,17 @@ impl FrameworkEngine {
             settings: launch.settings,
         });
         let mut app = Self {
-            editor: Editor::new(&cc.egui_ctx),
+            editor: Editor::new(
+                &cc.egui_ctx,
+                editor::Options {
+                    // Captures and benchmarks must not read or overwrite the user's layout.
+                    persist_layout: !launch.benchmark
+                        && launch.capture.is_none()
+                        && ui_args.capture.is_none()
+                        && ui_args.layout.is_none(),
+                    preset: ui_args.layout,
+                },
+            ),
             geometry,
             scene,
             camera,
@@ -128,7 +173,7 @@ impl FrameworkEngine {
             benchmark: launch.benchmark.then(Benchmark::default),
             benchmark_orbit: !launch.showcase,
             project: Project::default(),
-            browser: AssetBrowser::default(),
+            browser: ContentBrowser::default(),
             gizmo: Gizmo::default(),
             gizmo_mode: Mode::Translate,
             closing: false,
@@ -143,6 +188,8 @@ impl FrameworkEngine {
             input: Input::default(),
             play_camera: None,
             last_tick: None,
+            ui_capture: ui_args.capture,
+            ui_frames: 0,
         };
         app.baseline = app.scene.clone();
         let default_scene = !launch.benchmark
@@ -176,6 +223,15 @@ impl FrameworkEngine {
         }
         if let Some((eye, target)) = launch.view {
             app.camera = Camera::look_at(eye, target);
+        }
+        if app.ui_capture.is_some() {
+            // Show the Inspector and selection overlay in the screenshot.
+            app.selection = app
+                .scene
+                .entities
+                .iter()
+                .find(|entity| entity.mesh.is_some())
+                .map(|entity| entity.id);
         }
         if launch.play {
             app.play_command(PlayCommand::Play);
@@ -254,8 +310,20 @@ impl FrameworkEngine {
             input: &self.input,
         };
         self.runtime.update(world, dt);
-        if let Some(message) = self.runtime.take_log().pop() {
-            self.project.notice = Some((message, false));
+        for message in self.runtime.take_log() {
+            let severity = Severity::of_message(&message);
+            self.editor.console.log(severity, "Runtime", message);
+        }
+    }
+
+    /// Move editor notices and errors into the console, where they are kept and filterable.
+    fn flush_notices(&mut self) {
+        if let Some((message, is_error)) = self.project.notice.take() {
+            if is_error {
+                self.editor.console.error("Editor", message);
+            } else {
+                self.editor.console.info("Editor", message);
+            }
         }
     }
 
@@ -322,7 +390,7 @@ impl FrameworkEngine {
 
     fn replace_scene(
         &mut self,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
         scene: Scene,
         path: Option<PathBuf>,
         assets: Vec<Asset>,
@@ -338,8 +406,8 @@ impl FrameworkEngine {
         }
         self.project = Project::with_document(path, assets);
         self.scene = scene;
-        self.editor = Editor::new(ctx);
-        self.browser = AssetBrowser::default();
+        self.editor.reset_scene();
+        self.browser = ContentBrowser::default();
         self.gizmo = Gizmo::default();
         self.home_camera = if self.scene.name == showcase::NAME {
             showcase::camera()
@@ -414,28 +482,88 @@ impl FrameworkEngine {
                     Err(error) => self.project.error(error.to_string()),
                 }
             }
+            EditCommand::UndoSteps(steps) => (0..steps).for_each(|_| self.undo(false)),
+            EditCommand::RedoSteps(steps) => (0..steps).for_each(|_| self.undo(true)),
             EditCommand::Create(mesh) => {
-                let name = mesh.map_or("Group", MeshKind::label).to_owned();
                 // Rest primitives on the focus point instead of burying half of them.
                 let lift = if mesh.is_some() { 0.5 } else { 0.0 };
-                let created = self.scene.add_entity(NewEntity {
-                    parent: None,
-                    name: name.clone(),
-                    transform: Transform {
-                        position: self.camera.target() + Vec3::Y * lift,
-                        ..Transform::default()
-                    },
-                    mesh,
-                    material: Material::default(),
-                });
-                match created {
-                    Ok(id) => {
-                        self.selection = Some(id);
-                        self.commit(format!("Create {name}"), None);
+                let position = self.camera.target() + Vec3::Y * lift;
+                let name = mesh.map_or("Group", MeshKind::label);
+                self.create_object(name, mesh, None, position);
+            }
+            EditCommand::CreateChild(mesh) => {
+                let name = mesh.map_or("Group", MeshKind::label);
+                let parent = self.selection.filter(|id| self.scene.entity(*id).is_some());
+                match parent {
+                    Some(_) => self.create_object(name, mesh, parent, Vec3::ZERO),
+                    None => {
+                        let position = self.camera.target() + Vec3::Y * 0.5;
+                        self.create_object(name, mesh, None, position);
                     }
+                }
+            }
+            EditCommand::CreateFolder => self.create_object("Folder", None, None, Vec3::ZERO),
+            EditCommand::SetHidden(id, hidden) => {
+                if let Some(entity) = self.scene.entity_mut(id) {
+                    entity.hidden = hidden;
+                    let verb = if hidden { "Hide" } else { "Show" };
+                    let label = format!("{verb} {}", entity.name);
+                    self.commit(label, None);
+                }
+            }
+            EditCommand::SetLocked(id, locked) => {
+                if let Some(entity) = self.scene.entity_mut(id) {
+                    entity.locked = locked;
+                    let verb = if locked { "Lock" } else { "Unlock" };
+                    let label = format!("{verb} {}", entity.name);
+                    self.commit(label, None);
+                }
+            }
+            EditCommand::Rename(id, name) => {
+                if let Some(entity) = self.scene.entity_mut(id)
+                    && entity.name != name
+                {
+                    let label = format!("Rename {} to {name}", entity.name);
+                    entity.name = name;
+                    self.commit(label, None);
+                }
+            }
+            EditCommand::Reparent(id, parent) => {
+                let name = self
+                    .scene
+                    .entity(id)
+                    .map_or_else(|| "object".to_owned(), |entity| entity.name.clone());
+                match self.scene.reparent(id, parent, true) {
+                    Ok(()) => self.commit(format!("Move {name}"), None),
                     Err(error) => self.project.error(error.to_string()),
                 }
             }
+        }
+    }
+
+    fn create_object(
+        &mut self,
+        name: &str,
+        mesh: Option<MeshKind>,
+        parent: Option<u32>,
+        position: Vec3,
+    ) {
+        let created = self.scene.add_entity(NewEntity {
+            parent,
+            name: name.to_owned(),
+            transform: Transform {
+                position,
+                ..Transform::default()
+            },
+            mesh,
+            material: Material::default(),
+        });
+        match created {
+            Ok(id) => {
+                self.selection = Some(id);
+                self.commit(format!("Create {name}"), None);
+            }
+            Err(error) => self.project.error(error.to_string()),
         }
     }
 
@@ -641,7 +769,6 @@ impl FrameworkEngine {
     }
 
     fn navigate(&mut self, ctx: &egui::Context, viewport: &editor::Viewport, aspect: f32) {
-        let response = &viewport.response;
         let focused = ctx.memory(|memory| memory.focused());
         let has_keyboard = focused.is_none_or(|id| egui::TextEdit::load_state(ctx, id).is_none());
         if viewport.reset || (has_keyboard && ctx.input(|input| input.key_pressed(Key::Home))) {
@@ -679,6 +806,13 @@ impl FrameworkEngine {
                 None => {}
             }
         }
+        if viewport.focus || (has_keyboard && ctx.input(|input| input.key_pressed(Key::F))) {
+            self.frame_selection(aspect);
+        }
+        // The Viewport tab can be hidden behind another tab in its group.
+        let Some(response) = &viewport.response else {
+            return;
+        };
         let transform = |scene: &Scene, selected: Option<u32>| {
             selected
                 .and_then(|id| scene.entity(id))
@@ -730,9 +864,6 @@ impl FrameworkEngine {
             let (origin, direction) = self.camera.ray(Vec2::new(local.x, local.y), aspect);
             self.selection = self.scene.pick(&self.geometry, origin, direction);
         }
-        if viewport.focus || (has_keyboard && ctx.input(|input| input.key_pressed(Key::F))) {
-            self.frame_selection(aspect);
-        }
     }
 }
 
@@ -760,15 +891,18 @@ impl eframe::App for FrameworkEngine {
                 assets: &self.project.assets,
                 dirty: self.project.dirty,
                 importing: self.project.importing(),
-                notice: self.project.notice.as_ref(),
                 graphics: &mut self.graphics,
                 has_environment: self.asset_pack.is_some(),
+                camera: &self.camera,
+                geometry: &self.geometry,
+                gpu_sample: self.renderer.gpu_sample(),
+                extensions: Vec::new(),
             },
         );
         if let Some(command) = viewport.play {
             self.play_command(command);
         }
-        if let Some(command) = viewport.command {
+        if let Some(command) = viewport.command.take() {
             if self.runtime.is_running() {
                 self.project
                     .error("Stop play mode before changing the scene structure.");
@@ -776,11 +910,8 @@ impl eframe::App for FrameworkEngine {
                 self.apply_command(command);
             }
         }
-        if viewport.edited {
-            self.commit(
-                "Edit properties",
-                Some(edit_key("inspector", self.selection)),
-            );
+        if let Some((label, key)) = viewport.edit.take() {
+            self.commit(label, key);
         }
         if self.project.pending.is_none()
             && let Some(id) = viewport.place_asset
@@ -793,7 +924,10 @@ impl eframe::App for FrameworkEngine {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.project.pending = Some(Action::Close);
         }
-        let rect = viewport.response.rect;
+        let rect = viewport
+            .response
+            .as_ref()
+            .map_or(egui::Rect::NOTHING, |response| response.rect);
         let action = viewport.action.or_else(|| keyboard_action(ctx));
         let modal_open = self.project.pending.is_some();
         let size = if let Some(capture) = &self.capture {
@@ -813,10 +947,12 @@ impl eframe::App for FrameworkEngine {
             if ctx.will_discard() {
                 return;
             }
-            if std::env::var_os("FRAMEWORK_PHYSICS_DEBUG").is_some() {
+            if std::env::var_os("FRAMEWORK_PHYSICS_DEBUG").is_some()
+                && let Some(response) = &viewport.response
+            {
                 physics::paint_wireframes(
-                    &ctx.layer_painter(viewport.response.layer_id)
-                        .with_clip_rect(rect),
+                    &ctx.layer_painter(response.layer_id)
+                        .with_clip_rect(response.rect),
                     self.camera.view_projection(aspect),
                     physics::debug_lines(&self.scene, &self.geometry),
                 );
@@ -878,6 +1014,9 @@ impl eframe::App for FrameworkEngine {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
             }
+        } else {
+            // The Viewport tab is hidden: gameplay still advances.
+            self.tick(ctx, now);
         }
         if modal_open {
             self.confirm_pending(ctx, frame);
@@ -888,7 +1027,53 @@ impl eframe::App for FrameworkEngine {
                 self.execute(action, ctx, frame);
             }
         }
+        self.flush_notices();
+        self.capture_window(ctx);
         ctx.request_repaint();
+    }
+}
+
+impl FrameworkEngine {
+    /// `--capture-ui`: after the interface settles, save the whole window and exit.
+    fn capture_window(&mut self, ctx: &egui::Context) {
+        const SETTLE_FRAMES: u32 = 60;
+        let Some(path) = self.ui_capture.clone() else {
+            return;
+        };
+        self.ui_frames += 1;
+        let shot = ctx.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Screenshot { image, .. } => Some(Arc::clone(image)),
+                _ => None,
+            })
+        });
+        if self.ui_frames == SETTLE_FRAMES {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+        }
+        let Some(shot) = shot else {
+            return;
+        };
+        let [width, height] = shot.size;
+        let Some(mut image) =
+            image::RgbaImage::from_raw(width as u32, height as u32, shot.as_raw().to_vec())
+        else {
+            eprintln!("UI capture failed: unexpected image size");
+            std::process::exit(1);
+        };
+        // Normalise display scaling so captures are comparable across machines.
+        if (width, height) != (1600, 900) {
+            image =
+                image::imageops::resize(&image, 1600, 900, image::imageops::FilterType::Lanczos3);
+        }
+        match image.save(&path) {
+            Ok(()) => println!("Captured {} (1600x900)", path.display()),
+            Err(error) => {
+                eprintln!("UI capture failed: {error}");
+                std::process::exit(1);
+            }
+        }
+        self.ui_capture = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
 
@@ -1048,10 +1233,23 @@ fn window_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
-    let Some(launch) = Launch::parse(std::env::args().skip(1)) else {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let ui_args = UiArgs::extract(&mut args);
+    let launch = ui_args.is_some().then(|| Launch::parse(args)).flatten();
+    let (Some(mut launch), Some(ui_args)) = (launch, ui_args) else {
         eprintln!("{}", launch::USAGE);
+        eprintln!(
+            "       [--layout default|level-design|lighting|scripting] [--capture-ui OUT.png]"
+        );
         std::process::exit(2);
     };
+    if ui_args.capture.is_some() {
+        if launch.benchmark || launch.capture.is_some() {
+            eprintln!("--capture-ui cannot be combined with --benchmark or --capture");
+            std::process::exit(2);
+        }
+        launch.size = [1600.0, 900.0];
+    }
     let mut options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
@@ -1075,6 +1273,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Framework 3D Engine",
         options,
-        Box::new(move |cc| Ok(Box::new(FrameworkEngine::new(cc, launch)?))),
+        Box::new(move |cc| Ok(Box::new(FrameworkEngine::new(cc, launch, ui_args)?))),
     )
 }

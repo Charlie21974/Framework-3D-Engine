@@ -52,6 +52,8 @@ impl Gizmo {
         mode: Mode,
     ) -> bool {
         let ctx = &response.ctx;
+        // Locked objects (or children of locked groups) can't be manipulated.
+        let selected = selected.filter(|id| !scene.is_locked(*id));
         let (press, down, release, pointer, escape) = ctx.input(|input| {
             let pointer = &input.pointer;
             let press = input.events.iter().find_map(|event| match event {
