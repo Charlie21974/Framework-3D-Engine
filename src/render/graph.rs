@@ -518,8 +518,10 @@ mod tests {
         };
         let mut editor = editor::MaterialEditor::new(None);
         let ctx = eframe::egui::Context::default();
+        let mut scene = crate::scene::Scene::empty();
         let _ = ctx.run(Default::default(), |ctx| {
-            eframe::egui::CentralPanel::default().show(ctx, |ui| editor.ui(ui, root.path()));
+            eframe::egui::CentralPanel::default()
+                .show(ctx, |ui| editor.ui(ui, root.path(), &mut scene, None));
         });
         let mut builds = Vec::new();
         for step in 0..4 {

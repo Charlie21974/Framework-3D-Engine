@@ -13,12 +13,17 @@ use eframe::{
 };
 
 use super::{
+    component,
     editor::{
         MATERIALS_DIR, MAX_FILE_BYTES, MaterialEditor, Sample, check_relative, list_materials,
         normalize_name, read_material, resolve_inside, write_material,
     },
     graph::{EXTENSION, Endpoint, NodeKind},
     samples,
+};
+use crate::{
+    geometry::MeshKind,
+    scene::{Entity, Scene},
 };
 
 // -- Helpers -------------------------------------------------------------------------------
@@ -77,13 +82,50 @@ fn frame(
     project: &Path,
     size: egui::Vec2,
 ) -> egui::FullOutput {
+    frame_with(context, editor, project, size, &mut Scene::empty(), None).0
+}
+
+fn frame_with(
+    context: &egui::Context,
+    editor: &mut MaterialEditor,
+    project: &Path,
+    size: egui::Vec2,
+    scene: &mut Scene,
+    selected: Option<u32>,
+) -> (egui::FullOutput, bool) {
     let input = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
         ..Default::default()
     };
-    context.run(input, |context| {
-        egui::CentralPanel::default().show(context, |ui| editor.ui(ui, project));
-    })
+    let mut changed = false;
+    let output = context.run(input, |context| {
+        egui::CentralPanel::default().show(context, |ui| {
+            changed |= editor.ui(ui, project, scene, selected);
+        });
+    });
+    (output, changed)
+}
+
+/// A scene with a mesh (id 1), a locked mesh (2), a mesh under a locked parent (4 under 3)
+/// and an entity without a mesh (5).
+fn assign_scene() -> Scene {
+    let mut scene = Scene::empty();
+    let mut add = |id: u32, mesh: bool, locked: bool, parent: Option<u32>| {
+        scene.entities.push(Entity {
+            id,
+            name: format!("E{id}"),
+            mesh: mesh.then_some(MeshKind::Sphere),
+            locked,
+            parent,
+            ..Default::default()
+        });
+    };
+    add(1, true, false, None);
+    add(2, true, true, None);
+    add(3, false, true, None);
+    add(4, true, false, Some(3));
+    add(5, false, false, None);
+    scene
 }
 
 fn materials(project: &tempfile::TempDir) -> std::path::PathBuf {
@@ -347,6 +389,124 @@ fn preview_draws_a_lit_sphere() {
         assert_ne!(center, corner, "{} draws a sphere", sample.label());
     }
 }
+// -- Assign to selection -------------------------------------------------------------------
+
+#[test]
+fn assign_is_refused_until_the_graph_is_saved() {
+    let root = project();
+    let mut editor = editor_in(&root);
+    let mut scene = assign_scene();
+    // Unsaved graph.
+    assert_eq!(
+        editor.assign_to_selection(&mut scene, Some(1)),
+        Err("Save the graph first")
+    );
+    editor.save_as("stone").unwrap();
+    // Dirty graph.
+    editor.add_node(NodeKind::Time, [0.0, 0.0]);
+    assert_eq!(
+        editor.assign_to_selection(&mut scene, Some(1)),
+        Err("Save the graph first")
+    );
+    assert!(!scene.entities[0].has_component(component::KEY));
+    editor.save().unwrap();
+    assert!(editor.assign_to_selection(&mut scene, Some(1)).is_ok());
+}
+
+#[test]
+fn assign_refuses_bad_selections() {
+    let root = project();
+    let mut editor = editor_in(&root);
+    editor.save_as("stone").unwrap();
+    let mut scene = assign_scene();
+    assert_eq!(
+        editor.assign_to_selection(&mut scene, None),
+        Err("Select a mesh")
+    );
+    assert_eq!(
+        editor.assign_to_selection(&mut scene, Some(99)),
+        Err("Select a mesh")
+    );
+    assert_eq!(
+        editor.assign_to_selection(&mut scene, Some(5)),
+        Err("Select a mesh"),
+        "no mesh"
+    );
+    assert_eq!(
+        editor.assign_to_selection(&mut scene, Some(2)),
+        Err("Selection is locked")
+    );
+    assert_eq!(
+        editor.assign_to_selection(&mut scene, Some(4)),
+        Err("Selection is locked"),
+        "a locked ancestor counts"
+    );
+    assert!(scene.entities.iter().all(|e| e.components.is_empty()));
+}
+
+#[test]
+fn assign_stores_a_project_relative_path_and_clear_removes_it() {
+    let root = project();
+    let mut editor = editor_in(&root);
+    editor.save_as("rocks/stone").unwrap();
+    let mut scene = assign_scene();
+    editor.assign_to_selection(&mut scene, Some(1)).unwrap();
+    assert_eq!(
+        scene.entities[0].components[component::KEY],
+        serde_json::json!({"path": "materials/rocks/stone.fwmat"})
+    );
+    assert!(component::graph_name("materials/rocks/stone.fwmat").is_ok());
+    assert_eq!(
+        MaterialEditor::selection_graph(&scene, Some(1)).as_deref(),
+        Some("materials/rocks/stone.fwmat")
+    );
+    assert_eq!(MaterialEditor::selection_graph(&scene, Some(2)), None);
+
+    assert!(MaterialEditor::clear_selection(&mut scene, Some(1)));
+    assert!(!scene.entities[0].has_component(component::KEY));
+    assert!(!MaterialEditor::clear_selection(&mut scene, Some(1)));
+
+    // A locked mesh keeps its component.
+    scene.entities[1].components.insert(
+        component::KEY.to_owned(),
+        serde_json::json!({"path": "materials/x.fwmat"}),
+    );
+    assert!(!MaterialEditor::clear_selection(&mut scene, Some(2)));
+    assert!(scene.entities[1].has_component(component::KEY));
+}
+
+#[test]
+fn assign_row_draws_and_reports_no_change_when_idle() {
+    let root = project();
+    let mut editor = editor_in(&root);
+    editor.save_as("stone").unwrap();
+    let mut scene = assign_scene();
+    let context = egui::Context::default();
+    crate::ui::theme::apply(&context);
+    let size = vec2(1000.0, 640.0);
+    for selected in [None, Some(1), Some(2), Some(5)] {
+        let (_, changed) = frame_with(
+            &context,
+            &mut editor,
+            root.path(),
+            size,
+            &mut scene,
+            selected,
+        );
+        assert!(!changed);
+    }
+    editor.assign_to_selection(&mut scene, Some(1)).unwrap();
+    let (output, changed) = frame_with(
+        &context,
+        &mut editor,
+        root.path(),
+        size,
+        &mut scene,
+        Some(1),
+    );
+    assert!(!changed && !output.shapes.is_empty());
+}
+
 // -- Headless drawing --------------------------------------------------------------------------
 
 #[test]
@@ -432,10 +592,23 @@ fn material_editor_screenshot() {
     crate::ui::theme::apply(&context);
     let size = vec2(1180.0, 720.0);
     let textures = std::cell::RefCell::new(Vec::new());
+    // A selected mesh already using the layered ground graph shows the assign row.
+    let scene = std::cell::RefCell::new(assign_scene());
+    scene.borrow_mut().entities[0].components.insert(
+        component::KEY.to_owned(),
+        serde_json::json!({"path": "materials/layered_ground.fwmat"}),
+    );
     let run = |editor: &mut MaterialEditor| {
         // The preview rebuilds at most every 60 ms.
         std::thread::sleep(std::time::Duration::from_millis(70));
-        let mut output = frame(&context, editor, root.path(), size);
+        let (mut output, _) = frame_with(
+            &context,
+            editor,
+            root.path(),
+            size,
+            &mut scene.borrow_mut(),
+            Some(1),
+        );
         textures.borrow_mut().append(&mut output.textures_delta.set);
         output
     };

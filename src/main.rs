@@ -1292,11 +1292,16 @@ impl eframe::App for FrameworkEngine {
                     ui::Extension::new("script_editor", "Script Editor", |ui, scene, selected| {
                         self.script_panel.ui(ui, &self.script_root, scene, selected)
                     }),
-                    ui::Extension::new("material_editor", "Material Editor", |ui, _, _| {
-                        // Graph edits are file edits (.fwmat), not scene edits.
-                        self.material_editor.ui(ui, &self.script_root.get());
-                        false
-                    }),
+                    ui::Extension::new(
+                        "material_editor",
+                        "Material Editor",
+                        |ui, scene, selected| {
+                            // Graph edits are file edits (.fwmat); only Assign and Clear change
+                            // the scene, and they report it so History records one step.
+                            self.material_editor
+                                .ui(ui, &self.script_root.get(), scene, selected)
+                        },
+                    ),
                     ui::Extension::new("ai", "AI Operations", |ui, _, _| {
                         // The panel only reports; AI edits reach the scene through History.
                         ai::ai_ui(ui, &mut self.ai.panel);
