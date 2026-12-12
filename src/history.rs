@@ -91,6 +91,11 @@ impl History {
     pub fn labels(&self) -> impl Iterator<Item = &str> {
         self.undo.iter().rev().map(|entry| entry.label.as_str())
     }
+
+    /// Redo labels, the next redo first.
+    pub fn redo_labels(&self) -> impl Iterator<Item = &str> {
+        self.redo.iter().rev().map(|entry| entry.label.as_str())
+    }
 }
 
 #[cfg(test)]
