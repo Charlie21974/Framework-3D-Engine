@@ -224,7 +224,7 @@ fn import_obj(path: &Path) -> ImportResult<Vec<AssetPart>> {
             .map_err(|error| invalid(format!("{name}: {error}")))?;
         parts.push(AssetPart {
             name,
-            mesh: Arc::new(mesh),
+            mesh: Arc::new(crate::lod::optimize(mesh)),
             material,
             maps,
         });
@@ -255,6 +255,8 @@ fn obj_texture(
 
 fn import_gltf(path: &Path) -> ImportResult<Vec<AssetPart>> {
     let gltf::Gltf { document, blob } = gltf::Gltf::open(path)?;
+    // Animator bindings compare against the original index stream, including rigid parts.
+    let preserve_order = document.animations().len() != 0 || document.skins().len() != 0;
     let buffers = gltf::import_buffers(&document, path.parent(), blob)?;
     let mut images = GltfImages {
         directory: path.parent().unwrap_or_else(|| Path::new("")),
@@ -280,7 +282,14 @@ fn import_gltf(path: &Path) -> ImportResult<Vec<AssetPart>> {
     let mut parts = Vec::new();
     if document.nodes().next().is_none() && document.scenes().next().is_none() {
         for mesh in document.meshes() {
-            import_gltf_mesh(mesh, None, Mat4::IDENTITY, &mut images, &mut parts)?;
+            import_gltf_mesh(
+                mesh,
+                None,
+                Mat4::IDENTITY,
+                preserve_order,
+                &mut images,
+                &mut parts,
+            )?;
         }
         return Ok(parts);
     }
@@ -299,7 +308,14 @@ fn import_gltf(path: &Path) -> ImportResult<Vec<AssetPart>> {
             return Err(invalid("The glTF scene contains a nonfinite transform.").into());
         }
         if let Some(mesh) = node.mesh() {
-            import_gltf_mesh(mesh, node.name(), world, &mut images, &mut parts)?;
+            import_gltf_mesh(
+                mesh,
+                node.name(),
+                world,
+                preserve_order,
+                &mut images,
+                &mut parts,
+            )?;
         }
         let children: Vec<_> = node.children().collect();
         stack.extend(children.into_iter().rev().map(|child| (child, world)));
@@ -311,6 +327,7 @@ fn import_gltf_mesh(
     mesh: gltf::Mesh<'_>,
     node_name: Option<&str>,
     world: Mat4,
+    preserve_order: bool,
     images: &mut GltfImages<'_>,
     parts: &mut Vec<AssetPart>,
 ) -> ImportResult<()> {
@@ -431,7 +448,14 @@ fn import_gltf_mesh(
             } else {
                 name.clone()
             },
-            mesh: Arc::new(mesh),
+            mesh: Arc::new(
+                if preserve_order || mesh.indices.len() == 3 || primitive.morph_targets().len() > 0
+                {
+                    mesh
+                } else {
+                    crate::lod::optimize(mesh)
+                },
+            ),
             material,
             maps,
         });
