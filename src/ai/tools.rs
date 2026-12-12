@@ -1383,10 +1383,15 @@ fn vegetation_set(ctx: &mut EngineContext<'_>, input: &Value) -> Result<(), Stri
             }
         }
         if let Some(layers) = input["scatter"].as_array() {
+            // New layers avoid the same paint channel as the grass unless the patch says otherwise.
+            let exclude =
+                crate::vegetation::default_exclude(&terrain.vegetation, terrain.paint.len());
             let mut scatter = Vec::new();
             for patch in layers {
                 let kind: ScatterKind = field(patch, "kind")?.ok_or("Missing kind")?;
-                let mut layer = to_json(&ScatterLayer::new(kind.label(), kind));
+                let mut layer = ScatterLayer::new(kind.label(), kind);
+                layer.placement.exclude = exclude;
+                let mut layer = to_json(&layer);
                 merge_patch(&mut layer, patch);
                 scatter.push(layer);
             }

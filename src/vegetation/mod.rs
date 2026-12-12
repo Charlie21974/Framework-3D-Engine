@@ -656,9 +656,10 @@ pub fn scene_vegetation_ui(ui: &mut Ui, scene: &mut Scene) -> bool {
                 ui.horizontal(|ui| {
                     for kind in ScatterKind::ALL {
                         if ui.button(format!("+ {}", kind.label())).clicked() {
-                            vegetation
-                                .scatter
-                                .push(ScatterLayer::new(&format!("{}s", kind.label()), kind));
+                            let exclude = default_exclude(&vegetation, channels.len());
+                            let mut layer = ScatterLayer::new(&format!("{}s", kind.label()), kind);
+                            layer.placement.exclude = exclude;
+                            vegetation.scatter.push(layer);
                         }
                     }
                 });
@@ -669,6 +670,22 @@ pub fn scene_vegetation_ui(ui: &mut Ui, scene: &mut Scene) -> bool {
         changed = true;
     }
     changed
+}
+
+/// Paint channel a new scatter layer avoids, so the brush that clears grass (the Path
+/// channel in a new terrain) also clears ferns, flowers and bushes.
+pub fn default_exclude(vegetation: &Vegetation, channels: usize) -> Option<usize> {
+    vegetation
+        .grass
+        .and_then(|grass| grass.placement.exclude)
+        .or_else(|| {
+            vegetation
+                .scatter
+                .iter()
+                .find_map(|layer| layer.placement.exclude)
+        })
+        .or((channels > 0).then_some(0))
+        .filter(|&channel| channel < channels)
 }
 
 fn placement_ui(ui: &mut Ui, placement: &mut Placement, channels: &[String], max_density: f32) {
@@ -844,6 +861,39 @@ mod tests {
             .collect();
         assert!(values.contains(&0.0) && values.contains(&1.0));
         assert!(placement.validate(1).is_ok() && placement.validate(0).is_err());
+    }
+
+    #[test]
+    fn new_scatter_layers_avoid_the_grass_paint_channel() {
+        let grass = GrassStyle {
+            placement: Placement {
+                exclude: Some(1),
+                ..Placement::default()
+            },
+            ..GrassStyle::default()
+        };
+        let mut vegetation = Vegetation {
+            grass: Some(grass),
+            scatter: Vec::new(),
+        };
+        assert_eq!(default_exclude(&vegetation, 2), Some(1));
+        assert_eq!(
+            default_exclude(&vegetation, 1),
+            None,
+            "stale channel ignored"
+        );
+        vegetation.grass = None;
+        assert_eq!(
+            default_exclude(&vegetation, 2),
+            Some(0),
+            "first channel by default"
+        );
+        assert_eq!(default_exclude(&vegetation, 0), None, "no paint channels");
+        let mut bush = ScatterLayer::new("Bushes", ScatterKind::Bush);
+        bush.placement.exclude = default_exclude(&vegetation, 1);
+        // A painted path (weight 1 on channel 0) clears the bush, an unpainted spot keeps it.
+        assert_eq!(bush.placement.mask(0.0, 0.0, &[1.0], Vec2::ZERO), 0.0);
+        assert_eq!(bush.placement.mask(0.0, 0.0, &[0.0], Vec2::ZERO), 1.0);
     }
 
     #[test]
