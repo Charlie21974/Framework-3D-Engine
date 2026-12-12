@@ -416,7 +416,7 @@ impl Renderer {
         let mut bound = None;
         for (&(key, batch), (_, range)) in &batches.graphs.0 {
             let graph = &self.graphs.variants[&key];
-            let asset = &self.meshes[batch / 2];
+            let asset = &self.meshes[batch / super::MAX_LEVELS];
             let forward = graph
                 .multi
                 .as_ref()
@@ -453,10 +453,8 @@ impl Renderer {
                 }
                 bound = Some(key);
             }
-            let mesh = asset.buffers(batch % 2 == 1);
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, range.clone());
+            asset.bind(pass);
+            pass.draw_indexed(asset.range(batch % super::MAX_LEVELS), 0, range.clone());
         }
     }
 }

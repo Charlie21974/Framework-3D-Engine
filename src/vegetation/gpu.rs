@@ -83,6 +83,7 @@ pub struct VegetationStats {
 pub struct VegetationView<'a> {
     pub cascades: &'a [crate::shadow::Cascade],
     pub scene: &'a Scene,
+    pub culling: bool,
     pub view_projection: Mat4,
     pub eye: Vec3,
     pub frame: &'a VegetationFrame<'a>,
@@ -174,11 +175,188 @@ struct Draw {
 }
 
 struct Pipelines {
+    compact: wgpu::RenderPipeline,
     grass: wgpu::RenderPipeline,
     scatter: wgpu::RenderPipeline,
 }
 
+struct BladeBuffers {
+    input: wgpu::Buffer,
+    output: wgpu::Buffer,
+    args: wgpu::Buffer,
+    planes: wgpu::Buffer,
+    group: wgpu::BindGroup,
+}
+struct Blades {
+    pipeline: wgpu::ComputePipeline,
+    buffers: Option<BladeBuffers>,
+    chunks: Vec<[u32; 4]>,
+    ranges: [(u32, u32); 8],
+}
+fn blade_source() -> String {
+    format!(
+        "{WIND_WGSL}\n{TERRAIN_WGSL}\n{COMMON_WGSL}\n{}",
+        include_str!("../render/blades.wgsl")
+    )
+}
+impl Blades {
+    fn new(device: &wgpu::Device, vegetation: &wgpu::BindGroupLayout) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Grass compaction"),
+            source: wgpu::ShaderSource::Wgsl(blade_source().into()),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Grass output"),
+            entries: &[0, 1, 2, 3].map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                count: None,
+                ty: wgpu::BindingType::Buffer {
+                    ty: if binding == 0 {
+                        wgpu::BufferBindingType::Uniform
+                    } else {
+                        wgpu::BufferBindingType::Storage {
+                            read_only: binding == 1,
+                        }
+                    },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            }),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Grass compaction"),
+            bind_group_layouts: &[vegetation, &layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Grass compaction"),
+            layout: Some(&layout),
+            module: &module,
+            entry_point: Some("compact_grass"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        Self {
+            pipeline,
+            buffers: None,
+            chunks: vec![],
+            ranges: Default::default(),
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        group: &wgpu::BindGroup,
+        draws: &[Draw],
+        frustum: &Frustum,
+        stamps: &mut Option<crate::gpu_timer::FrameTimestamps<'_>>,
+    ) {
+        use wgpu::BufferUsages as U;
+        self.ranges.fill((0, 0));
+        let mut total = 0u64;
+        let grass = draws.iter().filter(|d| !d.scatter);
+        for d in grass.clone() {
+            let count = d.instances.len() as u32;
+            total += u64::from(count);
+            if total * 32 > u64::from(device.limits().max_storage_buffer_binding_size) {
+                return;
+            }
+            self.ranges[(d.vertices.start >> 8) as usize - 1].1 += count;
+        }
+        if total == 0 {
+            return;
+        }
+        let mut args = [[0u32; 4]; 8];
+        let mut base = 0;
+        for (i, (start, count)) in self.ranges.iter_mut().enumerate() {
+            *start = base;
+            base += *count;
+            let segments = i as u32 + 1;
+            args[i] = [2 * segments + 1, 0, segments << 8, 0];
+        }
+        // One descriptor per 64 original blade IDs. Segment buckets reserve
+        // worst-case capacity, so indirect first_instance is always zero.
+        for d in grass {
+            let slot = (d.vertices.start >> 8) - 1;
+            for first in d.instances.clone().step_by(64) {
+                self.chunks.push([
+                    first,
+                    (d.instances.end - first).min(64),
+                    slot,
+                    self.ranges[slot as usize].0,
+                ]);
+            }
+        }
+        if self.chunks.len() > device.limits().max_compute_workgroups_per_dimension as usize {
+            self.chunks.clear();
+            return;
+        }
+        let bytes = self.chunks.len() as u64 * 16;
+        if self
+            .buffers
+            .as_ref()
+            .is_none_or(|b| b.input.size() < bytes || b.output.size() < total * 32)
+        {
+            let make = |size, usage| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Grass strips"),
+                    size,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            };
+            let input = make(bytes.next_power_of_two(), U::COPY_DST | U::STORAGE);
+            let output = make(
+                (total * 32)
+                    .next_power_of_two()
+                    .min(u64::from(device.limits().max_storage_buffer_binding_size)),
+                U::VERTEX | U::STORAGE,
+            );
+            let args = make(128, U::INDIRECT | U::STORAGE | U::COPY_DST);
+            let planes = make(96, U::UNIFORM | U::COPY_DST);
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Grass strips"),
+                layout: &self.pipeline.get_bind_group_layout(1),
+                entries: &[(0, &planes), (1, &input), (2, &args), (3, &output)].map(
+                    |(binding, b)| wgpu::BindGroupEntry {
+                        binding,
+                        resource: b.as_entire_binding(),
+                    },
+                ),
+            });
+            self.buffers = Some(BladeBuffers {
+                input,
+                output,
+                args,
+                planes,
+                group,
+            });
+        }
+        let b = self.buffers.as_ref().unwrap();
+        queue.write_buffer(
+            &b.planes,
+            0,
+            bytemuck::cast_slice(&frustum.planes.map(|p| p.to_array())),
+        );
+        queue.write_buffer(&b.args, 0, bytemuck::cast_slice(&args));
+        queue.write_buffer(&b.input, 0, bytemuck::cast_slice(&self.chunks));
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Grass compaction"),
+            timestamp_writes: crate::gpu_timer::compute_stamp(stamps, "Grass compaction"),
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.set_bind_group(1, &b.group, &[]);
+        pass.dispatch_workgroups(self.chunks.len() as u32, 1, 1);
+    }
+}
+
 pub struct VegetationRenderer {
+    blades: Option<Blades>,
     models: scatter::Models,
     single_sample: Pipelines,
     multisample: Option<Pipelines>,
@@ -199,6 +377,7 @@ impl VegetationRenderer {
     /// its own resources at group 3 so the forward pass's groups stay valid for the sky.
     pub fn new(
         device: &wgpu::Device,
+        flags: wgpu::DownlevelFlags,
         caster: &wgpu::BindGroupLayout,
         frame: &wgpu::BindGroupLayout,
         shadow: &wgpu::BindGroupLayout,
@@ -284,6 +463,14 @@ impl VegetationRenderer {
             cache: None,
         });
         let pipelines = |samples| Pipelines {
+            compact: plant_pipeline(
+                device,
+                &shader,
+                &pipeline_layout,
+                "compact_vs",
+                wgpu::PrimitiveTopology::TriangleStrip,
+                samples,
+            ),
             grass: plant_pipeline(
                 device,
                 &shader,
@@ -314,6 +501,12 @@ impl VegetationRenderer {
             ..Default::default()
         });
         Self {
+            blades: (std::env::var("FRAMEWORK_GRASS_COMPACTION").as_deref() != Ok("off")
+                && flags.contains(
+                    wgpu::DownlevelFlags::COMPUTE_SHADERS
+                        | wgpu::DownlevelFlags::INDIRECT_EXECUTION,
+                ))
+            .then(|| Blades::new(device, &layout)),
             models: scatter::Models::new(
                 device,
                 [frame, shadow, environment, &layout],
@@ -350,6 +543,9 @@ impl VegetationRenderer {
         view: &VegetationView<'_>,
     ) {
         self.draws.clear();
+        if let Some(b) = &mut self.blades {
+            b.chunks.clear();
+        }
         self.models.reset(queue);
         self.stats = VegetationStats::default();
         let settings = view.frame.settings;
@@ -691,6 +887,14 @@ impl VegetationRenderer {
             }));
         }
         if let Some(group) = &self.group {
+            // Sparse tiles cost less to draw directly than to dispatch
+            // compaction and issue indirect draws for each strip length.
+            if view.culling
+                && self.stats.blades >= 4096
+                && let Some(b) = &mut self.blades
+            {
+                b.dispatch(device, queue, encoder, group, &self.draws, &frustum, stamps);
+            }
             self.models.dispatch(device, queue, encoder, group);
         }
     }
@@ -711,8 +915,22 @@ impl VegetationRenderer {
             .filter(|_| sample_count > 1)
             .unwrap_or(&self.single_sample);
         pass.set_bind_group(3, group, &[]);
+        let compact = self.blades.as_ref().filter(|b| !b.chunks.is_empty());
+        if let Some(b) = compact {
+            pass.set_pipeline(&pipelines.compact);
+            let buffers = b.buffers.as_ref().unwrap();
+            for (i, &(offset, count)) in b.ranges.iter().enumerate() {
+                if count != 0 {
+                    pass.set_vertex_buffer(0, buffers.output.slice(u64::from(offset) * 32..));
+                    pass.draw_indirect(&buffers.args, i as u64 * 16);
+                }
+            }
+        }
         let mut scatter = None;
         for draw in &self.draws {
+            if compact.is_some() && !draw.scatter {
+                continue;
+            }
             if scatter != Some(draw.scatter) {
                 pass.set_pipeline(if draw.scatter {
                     &pipelines.scatter
@@ -859,6 +1077,11 @@ fn plant_pipeline(
     topology: wgpu::PrimitiveTopology,
     samples: u32,
 ) -> wgpu::RenderPipeline {
+    let blade = [wgpu::VertexBufferLayout {
+        array_stride: 32,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x2,2=>Uint32],
+    }];
     let shadow = vertex == "shadow_vs";
     let mesh = shadow || vertex == "model_vs";
     let buffers = [
@@ -885,7 +1108,13 @@ fn plant_pipeline(
             module: shader,
             entry_point: Some(vertex),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: if mesh { &buffers } else { &[] },
+            buffers: if mesh {
+                &buffers
+            } else if vertex == "compact_vs" {
+                &blade
+            } else {
+                &[]
+            },
         },
         primitive: wgpu::PrimitiveState {
             topology,
@@ -950,6 +1179,7 @@ mod tests {
     #[test]
     fn shaders_parse_and_validate() {
         let sources = [
+            blade_source(),
             scatter::compact_source(),
             scatter::shadow_source(),
             scatter::forward_source(),
