@@ -1,82 +1,92 @@
-// Shared vegetation uniforms and terrain lookups. Mirrors `Uniform` in `vegetation/gpu.rs`.
-// The including shader declares `veg` and `heightmap`.
-
-struct Interactor {
-    // xyz start, w radius.
-    start: vec4<f32>,
-    // xyz end, w strength.
-    end: vec4<f32>,
-};
-
-struct ScatterLayer {
-    // Tile grid origin xz, tile size, tiles along x.
-    tile: vec4<f32>,
-    // Scale min, scale max, instances per full tile, kind.
-    shape: vec4<f32>,
-    // Linear rgb, seed.
-    color: vec4<f32>,
-    // Stiffness, near, far, unused.
-    lod: vec4<f32>,
-};
-
-struct Vegetation {
-    // Heightfield origin xz and sample spacing xz.
-    terrain: vec4<f32>,
-    // Sample counts xz and world size xz.
-    terrain_size: vec4<f32>,
-    wind: vec4<f32>,
-    // Turbulence, time, unused, unused.
-    wind_ext: vec4<f32>,
-    // Tile grid origin xz, tile size, tiles along x.
-    grass_tile: vec4<f32>,
-    // Height min, height max, width, stiffness.
-    grass_shape: vec4<f32>,
-    // Blades per full tile, near, far, lean.
-    grass_lod: vec4<f32>,
-    // Linear rgb root color, dry amount.
-    grass_base: vec4<f32>,
-    // Linear rgb tip color, seed.
-    grass_tip: vec4<f32>,
-    // Linear rgb dry color, unused.
-    grass_dry: vec4<f32>,
-    // Interaction window origin xz, texel size, enabled.
-    field: vec4<f32>,
-    // Scroll offset xy in texels, spring omega, delta seconds.
-    field_ext: vec4<f32>,
-    // Interactor count, field resolution, unused, unused.
-    counts: vec4<f32>,
-    interactors: array<Interactor, 16>,
-    scatter: array<ScatterLayer, 3>,
-};
-
-// Bilinear heightfield lookup clamped to the edges; matches `Heightfield::height`.
-fn terrain_height(p: vec2<f32>) -> f32 {
-    let size = vec2<i32>(veg.terrain_size.xy);
-    let g = clamp((p - veg.terrain.xy) / veg.terrain.zw, vec2<f32>(0.0), vec2<f32>(size - 1));
-    let cell = min(vec2<i32>(floor(g)), size - 2);
-    let f = g - vec2<f32>(cell);
-    let a = textureLoad(heightmap, cell, 0).r;
-    let b = textureLoad(heightmap, cell + vec2<i32>(1, 0), 0).r;
-    let c = textureLoad(heightmap, cell + vec2<i32>(0, 1), 0).r;
-    let d = textureLoad(heightmap, cell + vec2<i32>(1, 1), 0).r;
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+fn terrain_mask(p: vec2<f32>) -> vec4<f32> {
+    let uv = ((p - veg.terrain.xy) / veg.terrain.zw + 0.5) / veg.terrain_size.xy;
+    return textureSampleLevel(mask_map, veg_sampler, uv, 0.0);
 }
 
-// Mirrors `Interactor::push` in `vegetation/mod.rs`.
-fn interactor_push(interactor: Interactor, point: vec3<f32>) -> vec2<f32> {
-    let reach = 0.3;
-    let axis = interactor.end.xyz - interactor.start.xyz;
-    let length_squared = dot(axis, axis);
-    var t = 0.0;
-    if length_squared > 1.0e-8 {
-        t = clamp(dot(point - interactor.start.xyz, axis) / length_squared, 0.0, 1.0);
+fn inside_terrain(p: vec2<f32>) -> bool {
+    let local = p - veg.terrain.xy;
+    return all(local >= vec2<f32>(0.0)) && all(local <= veg.terrain_size.zw);
+}
+
+// Tip offset from the interaction field, as a fraction of plant height.
+fn field_offset(p: vec2<f32>) -> vec2<f32> {
+    if veg.field.w < 0.5 {
+        return vec2<f32>(0.0);
     }
-    let offset = point - (interactor.start.xyz + axis * t);
-    let amount = clamp((interactor.start.w + reach - length(offset)) / reach, 0.0, 1.0)
-        * clamp(interactor.end.w, 0.0, 1.0);
-    var direction = vec2<f32>(1.0, 0.0);
-    if dot(offset.xz, offset.xz) > 1.0e-8 {
-        direction = normalize(offset.xz);
+    let uv = (p - veg.field.xy) / (veg.field.z * veg.counts.y);
+    if any(uv <= vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0)) {
+        return vec2<f32>(0.0);
     }
-    return direction * amount;
+    let edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+    return textureSampleLevel(field_map, veg_sampler, uv, 0.0).xy * smoothstep(0.0, 0.05, edge);
+}
+
+// Mirrors `keep` and `widen` in `vegetation/mod.rs`.
+fn keep_fraction(distance: f32, near: f32, far: f32) -> f32 {
+    let n = max(near, 0.1);
+    let falloff = pow(n / max(distance, n), 1.5);
+    return falloff * (1.0 - smoothstep(far * 0.75, far, distance));
+}
+
+fn widen(distance: f32, near: f32) -> f32 {
+    let n = max(near, 0.1);
+    return min(pow(max(distance, n) / n, 0.75), 3.0);
+}
+
+struct Random {
+    state: u32,
+};
+
+fn next_unit(random: ptr<function, Random>) -> f32 {
+    (*random).state = noise_hash((*random).state + 0x9e3779b9u);
+    return noise_unit((*random).state);
+}
+
+// Instance presence after distance thinning and the density mask; 0 means hidden.
+fn presence(index: u32, per_tile: f32, distance: f32, near: f32, far: f32, mask: f32, threshold: f32) -> f32 {
+    let kept = keep_fraction(distance, near, far);
+    if kept <= 0.0 {
+        return 0.0;
+    }
+    let fraction = (f32(index) + 0.5) / per_tile;
+    let thinning = 1.0 - smoothstep(kept * 0.8, kept, fraction);
+    let masked = smoothstep(threshold, threshold + 0.12, mask);
+    return thinning * masked;
+}
+
+
+struct Placement {
+    root: vec3<f32>,
+    scale: f32,
+    yaw: f32,
+    tint: f32,
+    seed: u32,
+};
+
+fn scatter_placement(instance: u32, layer: u32) -> Placement {
+    let tile = instance >> 16u;
+    let index = instance & 0xffffu;
+    let settings = veg.scatter[layer];
+    let tiles_x = max(u32(settings.tile.w), 1u);
+    let cell = vec2<f32>(f32(tile % tiles_x), f32(tile / tiles_x));
+    let seed = u32(settings.color.w);
+    let instance_seed = noise_hash(tile * 0x9e3779b1u ^ noise_hash(index ^ seed));
+    var random = Random(instance_seed);
+    let root_xz = settings.tile.xy + (cell + vec2<f32>(next_unit(&random), next_unit(&random))) * settings.tile.z;
+    if !inside_terrain(root_xz) {
+        return Placement();
+    }
+    let root = vec3<f32>(root_xz.x, terrain_height(root_xz) - 0.02, root_xz.y);
+    let eye_distance = length(veg.eye.xyz - root);
+    let mask = terrain_mask(root_xz)[layer + 1u];
+    let threshold = next_unit(&random) * 0.88;
+    let alive = presence(index, settings.shape.z, eye_distance, settings.lod.y, settings.lod.z, mask, threshold);
+    if alive <= 0.02 {
+        return Placement();
+    }
+    let scale = mix(settings.shape.x, settings.shape.y, next_unit(&random)) * mix(0.6, 1.0, mask)
+        * mix(0.3, 1.0, alive);
+    let yaw = next_unit(&random) * TAU;
+    let tint = mix(0.8, 1.15, next_unit(&random));
+    return Placement(root, scale, yaw, tint, instance_seed);
 }

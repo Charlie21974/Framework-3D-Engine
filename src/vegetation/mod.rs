@@ -1,10 +1,10 @@
 //! Procedural vegetation on terrain: GPU grass blades, wind-swayed ferns, flowers and bushes,
 //! the grass interaction field, and the terrain editing tools.
 //!
-//! Instances are never generated on the CPU. Each instance hashes its own position from its
-//! tile and index in the vertex shader; the CPU only culls tiles and picks instance counts.
+//! GPU placement is shared by procedural vertices and model instance compaction.
 
 pub mod gpu;
+mod models;
 pub mod noise;
 pub mod tool;
 
@@ -219,11 +219,44 @@ pub struct ScatterLayer {
     pub placement: Placement,
     /// Uniform scale range.
     pub scale: [f32; 2],
+    /// None selects kind defaults. An explicit empty list forces procedural scatter.
+    #[serde(default)]
+    pub models: Option<Vec<String>>,
+    #[serde(default = "white")]
+    pub tint: [f32; 3],
     /// Linear base color.
     pub color: [f32; 3],
     /// Resistance to wind.
     #[serde(default = "default_stiffness")]
     pub stiffness: f32,
+}
+
+fn white() -> [f32; 3] {
+    [1.; 3]
+}
+
+pub fn default_models(kind: ScatterKind) -> &'static [&'static str] {
+    match kind {
+        ScatterKind::Fern => &["fern_02"],
+        ScatterKind::Flower => &[
+            "flower_empodium",
+            "flower_ursinia",
+            "periwinkle_plant",
+            "flower_gazania",
+            "dandelion_01",
+        ],
+        ScatterKind::Bush => &["shrub_02", "shrub_03", "wild_rooibos_bush"],
+    }
+}
+
+/// Installed single-atlas plants supported by the scatter loader.
+pub fn plant_model_ids() -> Vec<&'static str> {
+    crate::library::installed()
+        .into_iter()
+        .flat_map(|lib| lib.entries())
+        .filter(|entry| models::supported(entry))
+        .map(|entry| entry.id.as_str())
+        .collect()
 }
 
 fn default_stiffness() -> f32 {
@@ -246,6 +279,8 @@ impl ScatterLayer {
                 ..Placement::default()
             },
             scale,
+            models: None,
+            tint: white(),
             color,
             stiffness: default_stiffness(),
         }
@@ -286,7 +321,16 @@ impl Vegetation {
         }
         for layer in &self.scatter {
             layer.placement.validate(paint_channels)?;
-            if !(0.05..=10.0).contains(&layer.scale[0])
+            if layer.models.as_ref().is_some_and(|ids| {
+                ids.len() > 8
+                    || ids.iter().any(|id| {
+                        id.is_empty()
+                            || !id
+                                .bytes()
+                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    })
+            }) || !layer.tint.iter().all(|v| v.is_finite() && *v >= 0.)
+                || !(0.05..=10.0).contains(&layer.scale[0])
                 || !(layer.scale[0]..=10.0).contains(&layer.scale[1])
                 || !(0.05..=20.0).contains(&layer.stiffness)
                 || !layer.color.iter().all(|value| (0.0..=1.0).contains(value))
@@ -345,6 +389,8 @@ pub struct VegetationSettings {
     pub grass_distance: f32,
     /// Ferns, flowers and bushes end here.
     pub scatter_distance: f32,
+    pub plant_shadow_distance: f32,
+    pub plant_triangles: u32,
     /// Blade segments for the nearest tiles.
     pub segments: u32,
     /// Interaction field resolution; 0 disables interaction.
@@ -372,6 +418,8 @@ impl VegetationSettings {
             near: pick([3.0, 4.5, 6.0, 8.0, 10.0]),
             grass_distance: pick([18.0, 26.0, 34.0, 44.0, 60.0]),
             scatter_distance: pick([25.0, 32.0, 40.0, 50.0, 70.0]),
+            plant_shadow_distance: pick([0., 8., 12., 18., 25.]),
+            plant_triangles: [150_000, 400_000, 900_000, 1_800_000, 3_600_000][usize::from(tier)],
             segments: [2, 3, 4, 5, 6][usize::from(tier)],
             field_size: [0, 128, 256, 256, 512][usize::from(tier)],
             field_extent: pick([24.0, 24.0, 32.0, 32.0, 48.0]),
@@ -729,6 +777,32 @@ fn color_row(ui: &mut Ui, label: &str, color: &mut [f32; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_scatter_and_procedural_override() {
+        let mut layer: ScatterLayer =
+            serde_json::from_str(r#"{"kind":"Fern","name":"Old","scale":[1,1],"color":[1,1,1]}"#)
+                .unwrap();
+        assert_eq!(layer.models, None);
+        assert_eq!(layer.tint, white());
+        layer.models = Some(vec![]);
+        assert_eq!(
+            serde_json::from_value::<ScatterLayer>(serde_json::to_value(&layer).unwrap()).unwrap(),
+            layer
+        );
+        let mut veg = Vegetation {
+            grass: None,
+            scatter: vec![layer],
+        };
+        for ids in [vec![""; 1], vec!["A"], vec!["../bad"], vec!["fern"; 9]] {
+            veg.scatter[0].models = Some(ids.into_iter().map(String::from).collect());
+            assert!(veg.validate(0).is_err());
+        }
+        veg.scatter[0].models = Some(vec!["fern_02".into(); 8]);
+        assert!(veg.validate(0).is_ok());
+        veg.scatter[0].tint[1] = f32::NAN;
+        assert!(veg.validate(0).is_err());
+    }
 
     #[test]
     fn tiers_scale_quality_monotonically() {
