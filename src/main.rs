@@ -17,6 +17,7 @@ mod graphics;
 mod history;
 mod launch;
 mod library;
+mod material_graph;
 mod performance;
 mod physics;
 mod post;
