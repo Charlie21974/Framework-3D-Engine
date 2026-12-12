@@ -12,6 +12,7 @@ mod gpu_timer;
 mod graphics;
 mod history;
 mod launch;
+mod material_graph;
 mod performance;
 mod project;
 mod quality;
