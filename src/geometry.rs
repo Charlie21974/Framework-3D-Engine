@@ -1,11 +1,10 @@
 use std::{
-    collections::{HashMap, HashSet},
     f32::consts::{PI, TAU},
     sync::Arc,
 };
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Vec2, Vec3};
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -94,18 +93,6 @@ impl Geometry {
     }
 }
 
-pub fn reduced_mesh(kind: MeshKind, mesh: &Mesh) -> Option<Mesh> {
-    let reduced = match kind {
-        MeshKind::Cylinder => prism(12, false),
-        MeshKind::Cone => prism(4, true),
-        MeshKind::Sphere => sphere(12, 8),
-        MeshKind::Torus => torus(32, 6),
-        MeshKind::Imported { .. } => return cluster_mesh(mesh).map(crate::lod::optimize),
-        _ => return None,
-    };
-    (reduced.indices.len() < mesh.indices.len()).then(|| crate::lod::optimize(reduced))
-}
-
 impl Mesh {
     pub(crate) fn triangle(&mut self, a: Vec3, b: Vec3, c: Vec3) {
         let normal = (b - a).cross(c - a).normalize();
@@ -180,7 +167,7 @@ pub(crate) fn prism(sides: usize, cone: bool) -> Mesh {
     mesh
 }
 
-fn sphere(sides: usize, latitudes: usize) -> Mesh {
+pub(crate) fn sphere(sides: usize, latitudes: usize) -> Mesh {
     let mut mesh = Mesh::default();
     for row in 0..=latitudes {
         let polar = PI * row as f32 / latitudes as f32;
@@ -208,7 +195,7 @@ fn sphere(sides: usize, latitudes: usize) -> Mesh {
     mesh
 }
 
-fn torus(segments: usize, sides: usize) -> Mesh {
+pub(crate) fn torus(segments: usize, sides: usize) -> Mesh {
     const MAJOR: f32 = 0.478;
     const MINOR: f32 = 0.022;
     let mut mesh = Mesh::default();
@@ -235,141 +222,7 @@ fn torus(segments: usize, sides: usize) -> Mesh {
     mesh
 }
 
-// Collapse smooth, connected edges within the same spatial cell. Preserving
-// indexed boundaries also preserves seams where the importer split vertices.
-fn cluster_mesh(source: &Mesh) -> Option<Mesh> {
-    if source.vertices.len() > 250_000 || !(192..=1_500_000).contains(&source.indices.len()) {
-        return None;
-    }
-    let bounds = crate::visibility::Bounds::from_mesh(source)?;
-    let scale = bounds.extent().max_element() * 2.0;
-    if !scale.is_finite() || scale <= f32::EPSILON {
-        return None;
-    }
-    let edges = mesh_edges(&source.indices)?;
-    let mut boundary = vec![false; source.vertices.len()];
-    let mut boundary_count = 0;
-    for (&(a, b), &count) in &edges {
-        if a as usize >= source.vertices.len() || b as usize >= source.vertices.len() || count > 2 {
-            return None;
-        }
-        if count == 1 {
-            boundary[a as usize] = true;
-            boundary[b as usize] = true;
-            boundary_count += 1;
-        }
-    }
-    let cells: Vec<_> = source
-        .vertices
-        .iter()
-        .map(|vertex| {
-            let relative = (Vec3::from_array(vertex.position) - bounds.min) / scale;
-            (relative * 24.0).floor().as_ivec3()
-        })
-        .collect();
-    let mut representative: Vec<_> = (0..source.vertices.len()).collect();
-    for &(a, b) in edges.keys() {
-        let (a, b) = (a as usize, b as usize);
-        if boundary[a] || boundary[b] || cells[a] != cells[b] {
-            continue;
-        }
-        let normal_a = Vec3::from_array(source.vertices[a].normal);
-        let normal_b = Vec3::from_array(source.vertices[b].normal);
-        let uv_a = Vec2::from_array(source.vertices[a].uv);
-        let uv_b = Vec2::from_array(source.vertices[b].uv);
-        if normal_a.dot(normal_b) > 0.94 && uv_a.distance_squared(uv_b) < 0.0016 {
-            let a = cluster_root(&mut representative, a);
-            let b = cluster_root(&mut representative, b);
-            representative[a.max(b)] = a.min(b);
-        }
-    }
-
-    let mut compact = vec![u32::MAX; source.vertices.len()];
-    let mut reduced = Mesh::default();
-    let mut original_index = Vec::new();
-    let mut unique = HashSet::new();
-    for original in source.indices.as_chunks::<3>().0 {
-        let collapsed =
-            original.map(|index| cluster_root(&mut representative, index as usize) as u32);
-        if collapsed[0] == collapsed[1]
-            || collapsed[1] == collapsed[2]
-            || collapsed[0] == collapsed[2]
-        {
-            continue;
-        }
-        let mut key = collapsed;
-        key.sort_unstable();
-        if !unique.insert(key) {
-            continue;
-        }
-        let before = triangle_normal(&source.vertices, *original);
-        let after = triangle_normal(&source.vertices, collapsed);
-        if after == Vec3::ZERO {
-            continue;
-        }
-        if before.dot(after) <= 0.15 {
-            return None;
-        }
-        for index in collapsed.map(|index| index as usize) {
-            if compact[index] == u32::MAX {
-                compact[index] = reduced.vertices.len() as u32;
-                reduced.vertices.push(source.vertices[index]);
-                original_index.push(index as u32);
-            }
-            reduced.indices.push(compact[index]);
-        }
-    }
-    if reduced.indices.is_empty() || reduced.indices.len() * 4 > source.indices.len() * 3 {
-        return None;
-    }
-    let reduced_edges = mesh_edges(&reduced.indices)?;
-    let mut reduced_boundary_count = 0;
-    for ((a, b), count) in reduced_edges {
-        if count > 2 {
-            return None;
-        }
-        if count == 1 {
-            reduced_boundary_count += 1;
-            let a = original_index[a as usize];
-            let b = original_index[b as usize];
-            if edges.get(&(a.min(b), a.max(b))) != Some(&1) {
-                return None;
-            }
-        }
-    }
-    if reduced_boundary_count != boundary_count {
-        return None;
-    }
-    Some(reduced)
-}
-
-fn mesh_edges(indices: &[u32]) -> Option<HashMap<(u32, u32), u8>> {
-    let (triangles, remainder) = indices.as_chunks::<3>();
-    if !remainder.is_empty() {
-        return None;
-    }
-    let mut edges = HashMap::<_, u8>::new();
-    for &[a, b, c] in triangles {
-        for (start, end) in [(a, b), (b, c), (c, a)] {
-            if start == end {
-                return None;
-            }
-            let count = edges.entry((start.min(end), start.max(end))).or_default();
-            *count = count.saturating_add(1);
-        }
-    }
-    Some(edges)
-}
-
-fn cluster_root(roots: &mut [usize], mut index: usize) -> usize {
-    while roots[index] != index {
-        let parent = roots[index];
-        roots[index] = roots[parent];
-        index = roots[index];
-    }
-    index
-}
-
+#[cfg(test)]
 fn triangle_normal(vertices: &[Vertex], triangle: [u32; 3]) -> Vec3 {
     let [a, b, c] = triangle.map(|index| Vec3::from_array(vertices[index as usize].position));
     (b - a).cross(c - a).normalize_or_zero()
@@ -490,23 +343,31 @@ mod tests {
     #[test]
     fn procedural_lods_have_fewer_correctly_wound_triangles() {
         for (kind, mesh) in Geometry::new().meshes {
-            if let Some(reduced) = reduced_mesh(kind, &mesh) {
-                assert!(reduced.indices.len() <= mesh.indices.len() / 2, "{kind:?}");
+            for reduced in crate::lod::lod_chain(kind, &mesh).levels.iter().skip(1) {
+                assert!(reduced.indices.len() < mesh.indices.len(), "{kind:?}");
                 let full_bounds = crate::visibility::Bounds::from_mesh(&mesh).unwrap();
                 for triangle in reduced.indices.as_chunks::<3>().0 {
                     let normal = triangle_normal(&reduced.vertices, *triangle);
                     assert_ne!(normal, Vec3::ZERO, "{kind:?}");
+
                     for &index in triangle {
                         let vertex = reduced.vertices[index as usize];
                         let point = Vec3::from_array(vertex.position);
-                        assert!(
-                            point.cmpge(full_bounds.min - Vec3::splat(1e-5)).all(),
-                            "{kind:?}"
-                        );
-                        assert!(
-                            point.cmple(full_bounds.max + Vec3::splat(1e-5)).all(),
-                            "{kind:?}"
-                        );
+                        // Different side counts sample different points on the
+                        // same circle. Their axis extrema need not coincide.
+                        if matches!(kind, MeshKind::Cylinder | MeshKind::Cone) {
+                            assert!(point.y.abs() <= 0.50001);
+                            assert!(point.x.hypot(point.z) <= 0.50001);
+                        } else {
+                            assert!(
+                                point.cmpge(full_bounds.min - Vec3::splat(1e-5)).all(),
+                                "{kind:?}"
+                            );
+                            assert!(
+                                point.cmple(full_bounds.max + Vec3::splat(1e-5)).all(),
+                                "{kind:?}"
+                            );
+                        }
                         assert!(
                             normal.dot(Vec3::from_array(vertex.normal)) > 0.0,
                             "{kind:?}"
@@ -534,11 +395,12 @@ mod tests {
                 }
             }
         }
-        let lod = reduced_mesh(MeshKind::Imported { asset: 1, part: 0 }, &mesh)
-            .expect("regular tessellated surfaces should produce a reduced mesh");
+        let mesh = Arc::new(mesh);
+        let chain = crate::lod::lod_chain(MeshKind::Imported { asset: 1, part: 0 }, &mesh);
+        let lod = chain.levels.last().unwrap();
         assert!(lod.indices.len() < mesh.indices.len() / 2);
         assert_eq!(
-            crate::visibility::Bounds::from_mesh(&lod),
+            crate::visibility::Bounds::from_mesh(lod),
             crate::visibility::Bounds::from_mesh(&mesh),
         );
     }

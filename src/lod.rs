@@ -1,12 +1,7 @@
 //! Mesh level-of-detail chains, shared by asset import and the renderer.
 //!
-//! Interface contract for the optimisation wave: the LOD worker owns how chains are built,
-//! the renderer owns how a level is chosen and drawn. Level 0 is always the full mesh and
-//! every later level has fewer triangles than the one before it.
-#![allow(
-    dead_code,
-    reason = "interface added ahead of the renderer and import changes that use it"
-)]
+//! The renderer chooses levels from these descending pixel thresholds.
+//! Level 0 is full resolution. Each subsequent level has fewer triangles.
 
 use std::sync::Arc;
 
@@ -123,6 +118,18 @@ fn build(kind: MeshKind, mesh: &Mesh) -> LodChain {
             // Radial sagitta of an inscribed regular polygon.
             error = 0.5 * (1. - (std::f32::consts::PI / sides as f32).cos()) / scale;
             prism(sides, cone)
+        } else if percent == 10 && matches!(kind, MeshKind::Sphere | MeshKind::Torus) {
+            // At 10% meshopt folds a pole triangle on the sphere and
+            // crosses the thin torus tube. Sample the parametric surfaces
+            // at the target triangle budget, bounding both angular errors.
+            let sagitta = |n: f32| 1. - (std::f32::consts::PI / n).cos();
+            if kind == MeshKind::Sphere {
+                error = 0.5 * (sagitta(12.) + sagitta(12.)) / scale;
+                crate::geometry::sphere(12, 6)
+            } else {
+                error = (0.5 * sagitta(24.) + 0.022 * sagitta(3.)) / scale;
+                crate::geometry::torus(24, 3)
+            }
         } else {
             let mut indices = meshopt::simplify_with_attributes_and_locks(
                 &mesh.indices,

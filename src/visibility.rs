@@ -92,6 +92,25 @@ impl Frustum {
         Self { planes }
     }
 
+    /// Same conservative light-ray interval as can_shadow in cull.wgsl.
+    pub fn can_shadow(&self, bounds: Bounds, sun: Vec3, margin: f32) -> bool {
+        let mut near = 0.0f32;
+        let mut far = f32::INFINITY;
+        let center = bounds.center();
+        let extent = bounds.extent();
+        for plane in self.planes {
+            let n = plane.truncate();
+            let support = n.dot(center) + n.abs().dot(extent) + plane.w + margin;
+            let rate = n.dot(sun);
+            if rate > 1e-5 {
+                far = far.min(support / rate);
+            } else if rate < -1e-5 {
+                near = near.max(support / rate);
+            }
+        }
+        near <= far
+    }
+
     pub fn intersects(&self, bounds: Bounds) -> bool {
         let center = bounds.center();
         let extent = bounds.extent();
@@ -188,6 +207,17 @@ mod tests {
             0.2
         )));
         assert!(!frustum.intersects(around(eye, 0.2)));
+    }
+
+    #[test]
+    fn offscreen_shadow_depends_on_light_direction_and_filter_margin() {
+        let f = Frustum::from_matrix(Mat4::IDENTITY);
+        let b = around(Vec3::new(1.5, 0., 0.5), 0.1);
+        assert!(!f.intersects(b));
+        assert!(f.can_shadow(b, Vec3::X, 0.));
+        assert!(!f.can_shadow(b, Vec3::NEG_X, 0.));
+        assert!(f.can_shadow(b, Vec3::NEG_X, 0.45));
+        assert!(!f.can_shadow(b, Vec3::new(0.1, 1., 0.).normalize(), 0.));
     }
 
     #[test]

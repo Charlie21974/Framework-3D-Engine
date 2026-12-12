@@ -501,12 +501,12 @@ impl VegetationRenderer {
             ..Default::default()
         });
         Self {
-            blades: flags
-                .contains(
+            blades: (std::env::var("FRAMEWORK_GRASS_COMPACTION").as_deref() != Ok("off")
+                && flags.contains(
                     wgpu::DownlevelFlags::COMPUTE_SHADERS
                         | wgpu::DownlevelFlags::INDIRECT_EXECUTION,
-                )
-                .then(|| Blades::new(device, &layout)),
+                ))
+            .then(|| Blades::new(device, &layout)),
             models: scatter::Models::new(
                 device,
                 [frame, shadow, environment, &layout],
@@ -887,7 +887,10 @@ impl VegetationRenderer {
             }));
         }
         if let Some(group) = &self.group {
+            // Sparse tiles cost less to draw directly than to dispatch
+            // compaction and issue indirect draws for each strip length.
             if view.culling
+                && self.stats.blades >= 4096
                 && let Some(b) = &mut self.blades
             {
                 b.dispatch(device, queue, encoder, group, &self.draws, &frustum, stamps);

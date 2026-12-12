@@ -64,6 +64,29 @@ fn hidden(center: vec3f, extent: vec3f) -> bool {
     return all(a <= b);
 }
 
+// A caster can affect the camera only if some point in its box,
+// swept away from the sun, reaches the frustum. Using the independent
+// support point of each plane overestimates this interval. In particular,
+// a camera-hidden caster is retained if its shadow might still be visible.
+fn can_shadow(c: vec3f, e: vec3f, margin: f32) -> bool {
+    let sun = vec3f(p.light[0].z, p.light[1].z, p.light[2].z);
+    var near = 0.0;
+    var far = 1e30;
+    for (var k = 0u; k < 6u; k++) {
+        let n = p.planes[k].xyz;
+        let support = dot(n, c) + dot(abs(n), e) + p.planes[k].w + margin;
+        let rate = dot(n, sun);
+        if rate > 0.00001 {
+            far = min(far, support / rate);
+        } else if rate < -0.00001 {
+            near = max(near, support / rate);
+        }
+    }
+    return near <= far;
+}
+
+const VISIBLE: u32 = 0x80000000u;
+
 fn classify(i: u32, late: bool) {
     if i >= p.info.x { return; }
     let c = objects[i].center;
@@ -76,26 +99,34 @@ fn classify(i: u32, late: bool) {
     var level = 0u;
     let id = objects[i].id;
     let old = history[i];
+    // New slots bootstrap the first depth pass. A recycled ID is safe:
+    // only the choice of pass depends on history.
+    let predicted = old.x != id || (old.y & VISIBLE) != 0u;
+    let previous_level = old.y & ~VISIBLE;
     // Reuse the prepass level exactly, including hysteresis on a threshold.
     if late {
-        level = old.y;
+        level = previous_level;
     } else if (p.info.w & 2u) != 0u && !selected {
         for (var l = 0u; l + 1u < objects[i].levels; l++) {
-            let factor = select(1.0, 4.0 / 3.0, old.x == id && old.y > l);
+            let factor = select(1.0, 4.0 / 3.0, old.x == id && previous_level > l);
             if pixels >= objects[i].thresholds[l] * factor { break; }
             level++;
         }
     }
-    if !late {
-        history[i] = vec2u(id, level);
-    }
+    // Default to hidden, including frustum and subpixel rejects.
+    history[i] = vec2u(id, level);
     let batch = objects[i].batch + level;
     if !late && p.info.z > 0u {
         let lc = (p.light * vec4f(c, 1)).xyz;
         let le = abs(p.light[0].xyz) * e.x + abs(p.light[1].xyz) * e.y + abs(p.light[2].xyz) * e.z;
+        var margin = 0.0;
+        for (var j = 0u; j < p.info.z; j++) {
+            margin = max(margin, p.upper[j].w);
+        }
+        let reaches_view = !culling || can_shadow(c, e, margin);
         for (var j = 0u; j < p.info.z; j++) {
             let overlap = all(lc + le >= p.lower[j].xyz) && all(lc.xy - le.xy <= p.upper[j].xy);
-            if 2 * max(le.x, le.y) >= p.lower[j].w && (!culling || overlap) {
+            if reaches_view && 2 * max(le.x, le.y) >= p.lower[j].w && (!culling || overlap) {
                 emit(batch + (j + 1u) * p.info.y, i);
             }
         }
@@ -106,6 +137,11 @@ fn classify(i: u32, late: bool) {
             if dot(plane.xyz, c) + dot(abs(plane.xyz), e) + plane.w < -0.0001 { return; }
         }
         if !selected && (pixels < 1.25 || (late && hidden(c, e))) { return; }
+    }
+    if !late && !predicted { return; }
+    history[i] = vec2u(id, level | VISIBLE);
+    if late && !predicted {
+        emit(batch + (p.info.z + 1u) * p.info.y, i);
     }
     emit(batch, i);
 }

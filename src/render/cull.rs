@@ -1,5 +1,6 @@
-//! Two camera phases. The depth prepass uses frustum survivors. Only forward
-//! geometry is rejected by this frame's max-depth pyramid, never last frame's.
+//! Draw predicted survivors into current depth. Recheck all candidates
+//! against that depth, compact the forward list and fill any disocclusions
+//! in a second depth pass. History never authorizes rejecting an object.
 use super::*;
 use std::sync::{
     Arc,
@@ -283,6 +284,7 @@ pub(super) struct Culling {
     multi: bool,
     local: Option<wgpu::ComputePipeline>,
     dirty: bool,
+    slots: u32,
     pub inputs: Vec<Input>,
     previous: Vec<Input>,
     counts: Vec<u32>,
@@ -317,6 +319,7 @@ impl Culling {
             pyramid: None,
             work: None,
             dirty: true,
+            slots: 0,
             inputs: vec![],
             previous: vec![],
             counts: vec![],
@@ -324,14 +327,15 @@ impl Culling {
             stats: Default::default(),
         })
     }
-    pub fn begin(&mut self, n: usize, meshes: usize, d: &wgpu::Device) -> bool {
+    pub fn begin(&mut self, n: usize, meshes: usize, d: &wgpu::Device, enabled: bool) -> bool {
         self.dirty = true;
         self.inputs.clear();
         self.counts.clear();
         self.counts.resize(meshes, 0);
         let limit = d.limits().max_storage_buffer_binding_size as usize;
-        n <= limit / (size_of::<Instance>() * MAX_LEVELS * (1 + MAX_CASCADES))
-            && meshes <= limit / (20 * MAX_LEVELS * (1 + MAX_CASCADES))
+        enabled
+            && n <= limit / (size_of::<Instance>() * MAX_LEVELS * (2 + MAX_CASCADES))
+            && meshes <= limit / (20 * MAX_LEVELS * (2 + MAX_CASCADES))
     }
     pub fn active(&self) -> bool {
         !self.inputs.is_empty()
@@ -358,21 +362,28 @@ impl Culling {
             }
         }
         let stride = meshes.len() * MAX_LEVELS;
-        self.template.clear();
-        let mut slots = 0;
-        for _ in 0..=cascades.len() {
-            for (mesh, &count) in meshes.iter().zip(&self.counts) {
-                for level in 0..MAX_LEVELS {
-                    let mut a = [0; 5];
-                    if count > 0 && level < mesh.levels() {
-                        let range = mesh.range(level);
-                        a = [range.len() as u32, 0, range.start, 0, slots];
-                        slots += count;
+        let rebuild = self.dirty || self.template.len() != stride * (cascades.len() + 2);
+        if rebuild {
+            self.template.clear();
+            let mut slots = 0;
+            // Camera, independent cascades, then a depth-only list for
+            // survivors that were absent from the first camera pass.
+            for _ in 0..cascades.len() + 2 {
+                for (mesh, &count) in meshes.iter().zip(&self.counts) {
+                    for level in 0..MAX_LEVELS {
+                        let mut a = [0; 5];
+                        if count > 0 && level < mesh.levels() {
+                            let range = mesh.range(level);
+                            a = [range.len() as u32, 0, range.start, 0, slots];
+                            slots += count;
+                        }
+                        self.template.push(a);
                     }
-                    self.template.push(a);
                 }
             }
+            self.slots = slots;
         }
+        let slots = self.slots;
         let n = self.inputs.len();
         let bytes = self.template.len() as u64 * 20;
         if self.pyramid.as_ref().is_none_or(|p| p.depth != t.depth) {
@@ -432,10 +443,13 @@ impl Culling {
         };
         for (i, c) in cascades.iter().enumerate() {
             params.lower[i] = c.light_bounds.min.extend(c.texel_size * 0.5).to_array();
-            params.upper[i] = c.light_bounds.max.extend(0.).to_array();
+            let margin = shadow_margin(c, view.settings.shadow_softness);
+            params.upper[i] = c.light_bounds.max.extend(margin).to_array();
         }
         q.write_buffer(&w.params, 0, bytemuck::bytes_of(&params));
-        q.write_buffer(&w.reset, 0, bytemuck::cast_slice(&self.template));
+        if self.dirty || rebuild {
+            q.write_buffer(&w.reset, 0, bytemuck::cast_slice(&self.template));
+        }
         if !self.dirty {
             return;
         }
@@ -463,7 +477,6 @@ impl Culling {
         enc: &mut wgpu::CommandEncoder,
         t: &Targets,
         late: bool,
-        occlusion: bool,
         stamps: &mut Option<crate::gpu_timer::FrameTimestamps<'_>>,
     ) {
         if !self.active() {
@@ -495,6 +508,11 @@ impl Culling {
             0,
             if late { stride as u64 * 20 } else { bytes },
         );
+        if late && self.local.is_some() {
+            // The local-instance fixup cleared every offset after phase one.
+            let size = stride as u64 * 20;
+            enc.copy_buffer_to_buffer(&w.reset, bytes - size, &w.args, bytes - size, size);
+        }
         let i = usize::from(late);
         dispatch(
             enc,
@@ -514,8 +532,8 @@ impl Culling {
                 1,
             );
         }
-        if late || !occlusion {
-            w.sample(enc, self.inputs.len(), stride, bytes);
+        if late {
+            w.sample(enc, self.inputs.len(), stride, bytes - stride as u64 * 20);
         }
     }
     pub fn draw(
@@ -530,12 +548,16 @@ impl Culling {
             return;
         }
         let w = self.work.as_ref().unwrap();
+        let mut bound = None;
         pass.set_vertex_buffer(1, w.output.slice(..));
         for (i, (mesh, &count)) in meshes.iter().zip(&self.counts).enumerate() {
             if count == 0 {
                 continue;
             }
-            if let Some(p) = pipelines {
+            if let Some(p) = pipelines
+                && bound != Some(mesh.alpha_tested)
+            {
+                bound = Some(mesh.alpha_tested);
                 pass.set_pipeline(p[usize::from(mesh.alpha_tested)]);
             }
             pass.set_bind_group(material, &mesh.material, &[]);

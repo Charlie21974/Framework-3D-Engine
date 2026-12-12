@@ -145,7 +145,9 @@ impl GpuMesh {
         let (full, reduced) = if chain.levels.len() > 1 {
             let mut all = Mesh::default();
             let mut ranges = Vec::with_capacity(chain.levels.len());
-            for m in &chain.levels {
+            // The skinning stream uses source vertex order. Meshopt can
+            // reorder level zero, so retain the original indices at the front.
+            for m in std::iter::once(mesh).chain(chain.levels.iter().skip(1)) {
                 let base = all.vertices.len() as u32;
                 let start = all.indices.len() as u32;
                 all.vertices.extend_from_slice(&m.vertices);
@@ -374,10 +376,12 @@ pub struct SkyLighting {
     pub ambient_sh: [Vec3; 9],
 }
 
-// Scene has no revision counter. Compare render-relevant root properties
-// directly. Hierarchies, graphs and deformed meshes take the update path.
+// Scene has no revision counter. Compare all render inputs, including
+// the parent links, before reusing a hierarchy's transforms and bounds.
+// Graphs and deformed meshes retain their per-frame update paths.
 #[derive(PartialEq)]
-struct RootKey {
+struct EntityKey {
+    parent: Option<u32>,
     id: u32,
     kind: Option<MeshKind>,
     hidden: bool,
@@ -385,10 +389,11 @@ struct RootKey {
     transform: crate::scene::Transform,
     material: crate::scene::Material,
 }
-impl RootKey {
+impl EntityKey {
     fn read(e: &crate::scene::Entity, selected: Option<u32>) -> Self {
         Self {
             id: e.id,
+            parent: e.parent,
             kind: e.mesh,
             hidden: e.hidden,
             selected: selected == Some(e.id),
@@ -398,7 +403,7 @@ impl RootKey {
     }
 }
 pub struct Renderer {
-    roots: Vec<RootKey>,
+    entity_keys: Vec<EntityKey>,
     last_light: Option<Mat4>,
     reuse_inputs: bool,
     vegetation: crate::vegetation::gpu::VegetationRenderer,
@@ -426,6 +431,7 @@ pub struct Renderer {
     mesh_indices: HashMap<MeshKind, usize>,
     skinned: HashMap<u32, usize>,
     graphs: graph::Cache,
+    gpu_threshold: usize,
     gpu: Option<cull::Culling>,
     lod_history: HashMap<u32, usize>,
     candidates: Vec<Option<Candidate>>,
@@ -685,11 +691,18 @@ impl Renderer {
         let timer = GpuTimer::new(device, &state.queue);
 
         Self {
-            roots: vec![],
+            entity_keys: vec![],
             last_light: None,
             reuse_inputs: false,
             vegetation,
-            gpu: cull::Culling::new(&state),
+            // At ~900 candidates direct was cheaper. At ~4,800 the
+            // retained GPU path saved CPU time even with two depth passes.
+            gpu_threshold: match std::env::var("FRAMEWORK_GPU_CULLING").as_deref() {
+                Ok("off") => usize::MAX,
+                Ok("on") => 1,
+                _ => 2048,
+            },
+            gpu: None,
             state,
             adapter_name,
             frame_uniform,
@@ -759,7 +772,7 @@ impl Renderer {
     }
 
     pub fn register_mesh(&mut self, kind: MeshKind, mesh: &Mesh, maps: &SurfaceMaps) {
-        self.roots.clear();
+        self.entity_keys.clear();
         self.clear_skinned();
 
         let material = self
@@ -781,7 +794,7 @@ impl Renderer {
 
     /// Drops imported meshes and per-scene history, for example when another scene opens.
     pub fn clear_imported_meshes(&mut self) {
-        self.roots.clear();
+        self.entity_keys.clear();
         self.clear_skinned();
         self.meshes
             .retain(|mesh| !matches!(mesh.kind, MeshKind::Imported { .. }));
@@ -1206,7 +1219,7 @@ impl Renderer {
             label: Some("Framework viewport"),
         });
         if let Some(gpu) = &mut self.gpu {
-            gpu.encode(&mut encoder, targets, false, occlusion, &mut stamps);
+            gpu.encode(&mut encoder, targets, false, &mut stamps);
         }
         self.vegetation.prepare(
             device,
@@ -1303,10 +1316,32 @@ impl Renderer {
             }
         }
         if occlusion {
-            self.gpu
-                .as_mut()
-                .unwrap()
-                .encode(&mut encoder, targets, true, true, &mut stamps);
+            let gpu = self.gpu.as_mut().unwrap();
+            gpu.encode(&mut encoder, targets, true, &mut stamps);
+            // History is only a prediction. Fill newly exposed pixels before
+            // screen-space lighting, using this frame's transforms and LODs.
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Disocclusion depth"),
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &targets.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: render_stamp(&mut stamps, "Disocclusion depth"),
+                ..Default::default()
+            });
+            self.bind_forward_groups(&mut pass);
+            let late_stage = 1 + shadow_frame.as_ref().map_or(0, |f| f.cascades.len());
+            self.gpu.as_ref().unwrap().draw(
+                &mut pass,
+                &self.meshes,
+                late_stage,
+                3,
+                Some([&pipelines.depth, &pipelines.depth_alpha]),
+            );
         }
         if prepass {
             self.screen_space.encode(&mut encoder, &mut stamps);
@@ -1484,41 +1519,54 @@ impl Renderer {
     /// Collects drawable entities and returns the world bounds of the camera-visible ones.
     fn prepare_candidates(&mut self, view: &View<'_>, light_view: Mat4) -> Option<Bounds> {
         let scene = view.scene;
-        let static_roots = self.gpu.is_some()
-            && self.skinned.is_empty()
+        // Skip pipeline creation and all indirect dispatch/readback for light scenes.
+        if self.gpu.is_none() && scene.entities.len() >= self.gpu_threshold && view.settings.culling
+        {
+            self.gpu = cull::Culling::new(&self.state);
+            if self.gpu.is_none() {
+                self.gpu_threshold = usize::MAX;
+            }
+        }
+        let cacheable = self.skinned.is_empty()
             && scene.entities.iter().all(|e| {
-                e.parent.is_none()
-                    && !e
-                        .components
-                        .contains_key(crate::material_graph::component::KEY)
+                !e.components
+                    .contains_key(crate::material_graph::component::KEY)
             });
-        self.reuse_inputs = static_roots
-            && self.gpu.as_ref().is_some_and(|g| g.active())
-            && self.roots.len() == scene.entities.len()
+        let unchanged = cacheable
+            && !self.entity_keys.is_empty()
+            && self.entity_keys.len() == scene.entities.len()
             && self
-                .roots
+                .entity_keys
                 .iter()
                 .zip(&scene.entities)
-                .all(|(key, e)| *key == RootKey::read(e, view.selected));
+                .all(|(key, e)| *key == EntityKey::read(e, view.selected));
+        self.reuse_inputs =
+            unchanged && view.settings.culling && self.gpu.as_ref().is_some_and(|g| g.active());
         let same_light = self.last_light == Some(light_view);
         self.last_light = Some(light_view);
-        if self.reuse_inputs && same_light {
+        if unchanged && same_light {
             let frustum = Frustum::from_matrix(view.view_projection);
-            return self
-                .candidates
-                .iter()
-                .flatten()
-                .map(|c| c.bounds)
-                .filter(|b| frustum.intersects(*b))
-                .reduce(Bounds::union);
+            let mut receivers: Option<Bounds> = None;
+            for c in self.candidates.iter_mut().flatten() {
+                let visible = frustum.intersects(c.bounds);
+                if visible {
+                    receivers = Some(receivers.map_or(c.bounds, |b| b.union(c.bounds)));
+                }
+                if !self.reuse_inputs {
+                    c.visible = visible;
+                    c.casts.fill(false);
+                    c.lod = 0;
+                }
+            }
+            return receivers;
         }
-        self.roots.clear();
-        if static_roots {
-            self.roots.extend(
+        self.entity_keys.clear();
+        if cacheable {
+            self.entity_keys.extend(
                 scene
                     .entities
                     .iter()
-                    .map(|e| RootKey::read(e, view.selected)),
+                    .map(|e| EntityKey::read(e, view.selected)),
             );
         }
         self.candidates.resize(scene.entities.len(), None);
@@ -1630,13 +1678,25 @@ impl Renderer {
         }
         let scene = view.scene;
         let gpu = self.gpu.as_mut();
-        let enabled = gpu
-            .is_some_and(|g| g.begin(self.candidates.len(), self.meshes.len(), &self.state.device));
+        let enabled = gpu.is_some_and(|g| {
+            g.begin(
+                self.caster_bounds.len(),
+                self.meshes.len(),
+                &self.state.device,
+                settings.culling && self.caster_bounds.len() >= self.gpu_threshold,
+            )
+        });
         let meshes = &self.meshes;
         let history = &self.lod_history;
         let scale = projection_scale * view.native_size[1] as f32;
         let eye = view.eye;
-        if !enabled || self.roots.is_empty() {
+        let frustum = Frustum::from_matrix(view.view_projection);
+        let sun = light.row(2).truncate();
+        let margin = cascades
+            .iter()
+            .map(|c| shadow_margin(c, settings.shadow_softness))
+            .fold(0.0, f32::max);
+        if !enabled || self.entity_keys.is_empty() {
             parallel(&mut self.candidates, |_, slot| {
                 let Some(candidate) = slot else {
                     return;
@@ -1651,6 +1711,13 @@ impl Renderer {
                 }
                 let extent = candidate.light_bounds.extent();
                 let footprint = extent.x.max(extent.y) * 2.;
+                if settings.culling
+                    && !candidate.visible
+                    && !cascades.is_empty()
+                    && !frustum.can_shadow(candidate.bounds, sun, margin)
+                {
+                    return;
+                }
                 for (index, cascade) in cascades.iter().enumerate() {
                     candidate.casts[index] = footprint >= cascade.texel_size * 0.5
                         && (!settings.culling || cascade.receives_from(candidate.light_bounds));
@@ -1871,6 +1938,10 @@ fn procedural_sun_color(sun: Vec3) -> Vec3 {
     Vec3::new(1.0, 0.58, 0.29).lerp(Vec3::new(1.0, 0.88, 0.73), daylight)
 }
 
+// Covers maximum PCSS search distance, normal bias and filter footprint.
+fn shadow_margin(c: &Cascade, softness: f32) -> f32 {
+    8. * c.texel_size + 0.075 * softness.max(0.1) + 0.01
+}
 fn is_selected(scene: &Scene, id: u32, selected: Option<u32>) -> bool {
     let Some(selected) = selected else {
         return false;
