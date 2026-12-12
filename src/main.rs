@@ -13,6 +13,7 @@ mod graphics;
 mod history;
 mod launch;
 mod performance;
+mod physics;
 mod project;
 mod quality;
 mod render;
@@ -94,11 +95,14 @@ impl FrameworkEngine {
             .clone()
             .ok_or("Framework 3D Engine requires the wgpu renderer")?;
         let geometry = Geometry::new();
-        let scene = if launch.stress {
+        let mut scene = if launch.stress {
             Scene::visibility_benchmark()
         } else {
             Scene::demo()
         };
+        if launch.demo {
+            physics::demo::add_falling_objects(&mut scene);
+        }
         let camera = Camera::default();
         let mut renderer = Renderer::new(state, &geometry);
         let viewport = renderer.render(View {
@@ -884,6 +888,7 @@ impl eframe::App for FrameworkEngine {
 fn builtin_runtime() -> Runtime {
     let mut runtime = Runtime::default();
     runtime.register(Box::new(behaviours::Behaviours));
+    runtime.register(Box::new(physics::Physics::default()));
     runtime
 }
 
