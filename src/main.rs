@@ -1,9 +1,4 @@
 mod ai;
-#[allow(
-    dead_code,
-    reason = "superseded by the dockable ui::content panel; kept for its owner"
-)]
-mod asset_browser;
 mod assets;
 mod audio;
 mod behaviours;
@@ -18,6 +13,7 @@ mod gpu_timer;
 mod graphics;
 mod history;
 mod launch;
+mod library;
 mod performance;
 mod physics;
 mod project;
@@ -68,6 +64,8 @@ struct UiArgs {
     capture: Option<PathBuf>,
     /// `--layout NAME`: start from a workspace preset.
     layout: Option<Preset>,
+    /// `--library`: open the Content Browser on its Library tab.
+    library: bool,
 }
 
 impl UiArgs {
@@ -79,6 +77,7 @@ impl UiArgs {
         while let Some(arg) = iter.next() {
             match arg.as_str() {
                 "--capture-ui" => parsed.capture = Some(PathBuf::from(iter.next()?)),
+                "--library" => parsed.library = true,
                 "--layout" => parsed.layout = Some(Preset::parse(&iter.next()?)?),
                 _ => rest.push(arg),
             }
@@ -108,6 +107,7 @@ struct FrameworkEngine {
     graphics: Settings,
     resolution: Resolution,
     asset_pack: Option<PathBuf>,
+    loaded_hdri: Option<library::LibrarySource>,
     capture: Option<launch::Capture>,
     captured_frames: u32,
     history: History,
@@ -191,6 +191,7 @@ impl FrameworkEngine {
             resolution: Resolution::default(),
             asset_pack: find_asset_pack(),
             ai: ai::Live::start(&cc.egui_ctx, launch.capture.is_none() && !launch.benchmark),
+            loaded_hdri: None,
             capture: launch.capture,
             captured_frames: 0,
             history: History::default(),
@@ -230,12 +231,19 @@ impl FrameworkEngine {
             }
             if scene.atmosphere.environment {
                 // A missing panorama falls back to the procedural sky.
-                let _ = app.load_environment();
+                if scene.hdri.is_some() {
+                    app.load_sky(scene.hdri.as_ref())?;
+                } else {
+                    let _ = app.load_sky(None);
+                }
             }
             app.replace_scene(&cc.egui_ctx, scene, Some(path), assets);
         }
         if let Some((eye, target)) = launch.view {
             app.camera = Camera::look_at(eye, target);
+        }
+        if ui_args.library {
+            app.browser.show_library();
         }
         if app.ui_capture.is_some() {
             // Show the Inspector and selection overlay in the screenshot.
@@ -384,8 +392,9 @@ impl FrameworkEngine {
                     }
                     ai::Effect::PlayStarted => self.last_tick = None,
                     ai::Effect::AtmosphereChanged => {
+                        let sky = self.scene.hdri.clone();
                         if self.scene.atmosphere.environment
-                            && let Err(error) = self.load_environment()
+                            && let Err(error) = self.load_sky(sky.as_ref())
                         {
                             self.project.error(format!("Panorama unavailable: {error}"));
                         }
@@ -401,8 +410,14 @@ impl FrameworkEngine {
         }
     }
 
-    fn load_environment(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        if self.renderer.has_environment() {
+    fn load_sky(&mut self, source: Option<&library::LibrarySource>) -> library::Result<()> {
+        if self.renderer.has_environment() && self.loaded_hdri.as_ref() == source {
+            return Ok(());
+        }
+        if let Some(source) = source {
+            let path = library::installed_status()?.hdri_path(&source.id, &source.resolution)?;
+            self.renderer.load_environment(&path)?;
+            self.loaded_hdri = Some(source.clone());
             return Ok(());
         }
         let root = self
@@ -414,7 +429,96 @@ impl FrameworkEngine {
             .map(|name| root.join(name))
             .find(|path| path.is_file())
             .ok_or("The Forest Slope HDR panorama is missing.")?;
-        self.renderer.load_environment(&hdr)
+        self.renderer.load_environment(&hdr)?;
+        self.loaded_hdri = None;
+        Ok(())
+    }
+
+    fn use_library(&mut self, id: String, resolution: String) -> library::Result<()> {
+        if self.runtime.is_running() || self.project.importing() {
+            return Err("Stop Play and finish any import before using the library.".into());
+        }
+        let lib = library::installed_status()?;
+        let entry = lib.entry(&id).ok_or("Unknown library entry")?;
+        let options = library::LoadOptions::at(&resolution);
+        let mut source = library::LibrarySource {
+            id,
+            resolution,
+            mesh: None,
+        };
+        let target = match entry.kind {
+            library::Kind::Hdri => {
+                self.load_sky(Some(&source))?;
+                self.scene.hdri = Some(source);
+                self.scene.atmosphere.environment = true;
+                self.commit(format!("Use sky {}", entry.name), None);
+                return Ok(());
+            }
+            library::Kind::Material => {
+                let entity = self
+                    .selection
+                    .and_then(|id| self.scene.entity(id))
+                    .ok_or("Select a mesh to apply this material.")?;
+                if self.scene.is_locked(entity.id) {
+                    return Err("Unlock the selection before changing its material.".into());
+                }
+                let kind = entity.mesh.ok_or("Select a mesh part inside the group.")?;
+                let (origin, mesh, name) = library::variant_mesh(kind, &self.project.assets)?;
+                source.mesh = Some(origin);
+                Some((entity.id, origin, mesh, name))
+            }
+            library::Kind::Model => None,
+        };
+        let index = if let Some(index) = self
+            .project
+            .assets
+            .iter()
+            .position(|a| a.source.as_ref() == Some(&source))
+        {
+            index
+        } else {
+            let next = self
+                .project
+                .assets
+                .iter()
+                .map(|a| a.id)
+                .max()
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or("No more asset IDs available.")?;
+            let asset = match &target {
+                Some((_, origin, mesh, name)) => lib.material_variant(
+                    &source.id,
+                    &options,
+                    (*origin, Arc::clone(mesh)),
+                    next,
+                    name,
+                )?,
+                None => lib.load_model(&source.id, &options, next)?,
+            };
+            if !self.renderer.supports_asset(&asset) {
+                return Err("Library asset exceeds this GPU's buffer limit.".into());
+            }
+            self.register_asset(&asset);
+            self.project.assets.push(asset);
+            self.project.assets.len() - 1
+        };
+        let asset = &self.project.assets[index];
+        if let Some((id, ..)) = target {
+            let entity = self
+                .scene
+                .entity_mut(id)
+                .ok_or("Selection no longer exists.")?;
+            entity.mesh = Some(MeshKind::Imported {
+                asset: asset.id,
+                part: 0,
+            });
+            entity.material = asset.parts[0].material;
+            self.commit(format!("Apply {}", entry.name), None);
+        } else {
+            self.place_asset(asset.id);
+        }
+        Ok(())
     }
 
     fn register_asset(&mut self, asset: &Asset) {
@@ -481,7 +585,7 @@ impl FrameworkEngine {
         self.project = Project::with_document(path, assets);
         self.scene = scene;
         self.editor.reset_scene();
-        self.browser = ContentBrowser::default();
+        self.browser.reset_project();
         self.gizmo = Gizmo::default();
         self.home_camera = if self.scene.name == showcase::NAME {
             showcase::camera()
@@ -703,7 +807,6 @@ impl FrameworkEngine {
         &mut self,
         ctx: &egui::Context,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        self.load_environment()?;
         let root = self
             .asset_pack
             .as_deref()
@@ -715,6 +818,7 @@ impl FrameworkEngine {
         {
             return Err("A woodland model exceeds this GPU's resource limits.".into());
         }
+        self.load_sky(None)?;
         self.replace_scene(ctx, scene, None, assets);
         Ok(())
     }
@@ -951,6 +1055,7 @@ impl eframe::App for FrameworkEngine {
             self.renderer.stats(),
             self.renderer.gpu_time(),
         );
+        let has_environment = self.asset_pack.is_some() || self.scene.hdri.is_some();
         let mut viewport = self.editor.draw(
             ctx,
             &mut self.scene,
@@ -967,7 +1072,7 @@ impl eframe::App for FrameworkEngine {
                 dirty: self.project.dirty,
                 importing: self.project.importing(),
                 graphics: &mut self.graphics,
-                has_environment: self.asset_pack.is_some(),
+                has_environment,
                 camera: &self.camera,
                 geometry: &self.geometry,
                 gpu_sample: self.renderer.gpu_sample(),
@@ -1006,6 +1111,12 @@ impl eframe::App for FrameworkEngine {
         {
             self.place_asset(id);
             viewport.focus = true;
+        }
+        if let Some((id, tier)) = self.browser.request.take()
+            && self.project.pending.is_none()
+            && let Err(error) = self.use_library(id, tier)
+        {
+            self.project.error(format!("Library: {error}"));
         }
         let close = ctx.input(|input| input.viewport().close_requested());
         if close && self.project.dirty && !self.closing {
@@ -1056,6 +1167,13 @@ impl eframe::App for FrameworkEngine {
                 self.graphics.target_fps,
                 self.graphics.resolution,
             );
+            if self.scene.atmosphere.environment
+                && (!self.renderer.has_environment() || self.loaded_hdri != self.scene.hdri)
+                && let Err(error) = self.load_sky(self.scene.hdri.clone().as_ref())
+            {
+                self.project.error(format!("Could not load sky: {error}"));
+                self.scene.atmosphere.environment = false;
+            }
             self.renderer.render(View {
                 size: render_size(size, scale),
                 native_size: size,
@@ -1337,7 +1455,7 @@ fn main() -> eframe::Result {
     let (Some(mut launch), Some(ui_args)) = (launch, ui_args) else {
         eprintln!("{}", launch::USAGE);
         eprintln!(
-            "       [--layout default|level-design|lighting|scripting] [--capture-ui OUT.png]"
+            "       [--layout default|level-design|lighting|scripting] [--capture-ui OUT.png] [--library]"
         );
         std::process::exit(2);
     };

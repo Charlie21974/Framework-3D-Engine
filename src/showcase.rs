@@ -462,6 +462,7 @@ fn terrain(root: &Path) -> Result<Asset> {
         name: "Woodland terrain".into(),
         format: "Terrain".into(),
         parts,
+        source: None,
     })
 }
 
@@ -604,6 +605,7 @@ fn pines(root: &Path) -> Result<Asset> {
         name: "Pine trunks".into(),
         format: "Procedural".into(),
         parts,
+        source: None,
     })
 }
 
@@ -739,6 +741,7 @@ fn undergrowth() -> Asset {
         name: "Woodland undergrowth".into(),
         format: "Procedural".into(),
         parts,
+        source: None,
     }
 }
 

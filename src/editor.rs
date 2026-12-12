@@ -673,7 +673,11 @@ impl TabViewer for Tabs<'_, '_> {
             }
             Panel::ContentBrowser => match self.tools.browser.as_deref_mut() {
                 Some(browser) => {
-                    if let Some(id) = browser.ui(ui, self.tools.assets) {
+                    if let Some(id) = browser.ui(
+                        ui,
+                        self.tools.assets,
+                        self.tools.play_state == PlayState::Editing,
+                    ) {
                         self.out.place_asset = Some(id);
                     }
                 }
@@ -1115,7 +1119,7 @@ fn inspect_atmosphere(ui: &mut Ui, atmosphere: &mut Atmosphere, has_environment:
             );
             slider_field(ui, "Sky Haze", &mut atmosphere.haze, 1.0..=8.0, "");
             if has_environment {
-                ui.checkbox(&mut atmosphere.environment, "Forest HDR panorama");
+                ui.checkbox(&mut atmosphere.environment, "HDR panorama");
                 if atmosphere.environment {
                     slider_field(
                         ui,
