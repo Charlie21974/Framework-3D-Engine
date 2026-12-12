@@ -214,6 +214,7 @@ struct ShadowFrame {
 }
 
 pub struct View<'a> {
+    pub vegetation: crate::vegetation::VegetationFrame<'a>,
     pub size: [u32; 2],
     pub native_size: [u32; 2],
     pub view_projection: Mat4,
@@ -281,6 +282,7 @@ pub struct SkyLighting {
 }
 
 pub struct Renderer {
+    vegetation: crate::vegetation::gpu::VegetationRenderer,
     state: RenderState,
     adapter_name: String,
     frame_uniform: wgpu::Buffer,
@@ -549,9 +551,17 @@ impl Renderer {
             .collect();
         let instance_capacity = 128;
         let instance_buffer = create_instance_buffer(device, instance_capacity);
+        let vegetation = crate::vegetation::gpu::VegetationRenderer::new(
+            device,
+            &frame_layout,
+            &lighting_layout,
+            &environment.layout,
+            msaa,
+        );
         let timer = GpuTimer::new(device, &state.queue);
 
         Self {
+            vegetation,
             state,
             adapter_name,
             frame_uniform,
@@ -621,18 +631,18 @@ impl Renderer {
 
     pub fn register_mesh(&mut self, kind: MeshKind, mesh: &Mesh, maps: &SurfaceMaps) {
         self.clear_skinned();
-        self.mesh_indices.insert(kind, self.meshes.len());
+
         let material = self
             .surfaces
             .material(&self.state.device, &self.state.queue, maps);
         let alpha_tested = maps.alpha_cutoff.is_some();
-        self.meshes.push(GpuMesh::new(
-            &self.state.device,
-            kind,
-            mesh,
-            material,
-            alpha_tested,
-        ));
+        let gpu = GpuMesh::new(&self.state.device, kind, mesh, material, alpha_tested);
+        if let Some(&index) = self.mesh_indices.get(&kind) {
+            self.meshes[index] = gpu;
+        } else {
+            self.mesh_indices.insert(kind, self.meshes.len());
+            self.meshes.push(gpu);
+        }
     }
 
     /// Drops imported meshes and per-scene history, for example when another scene opens.
@@ -1046,6 +1056,18 @@ impl Renderer {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Framework viewport"),
         });
+        self.vegetation.prepare(
+            device,
+            queue,
+            &mut encoder,
+            &mut stamps,
+            &crate::vegetation::gpu::VegetationView {
+                scene: view.scene,
+                view_projection: view.view_projection,
+                eye: view.eye,
+                frame: &view.vegetation,
+            },
+        );
 
         if let Some(frame) = &shadow_frame {
             for index in 0..frame.cascades.len() {
@@ -1138,6 +1160,7 @@ impl Renderer {
             self.bind_forward_groups(&mut pass);
             pass.set_pipeline(&pipelines.mesh);
             self.draw_meshes(&mut pass, &self.batches, 3, None);
+            self.vegetation.draw(&mut pass, sample_count);
             if let Some(extras) = &self.extras {
                 pass.set_bind_group(0, &self.frame_group, &[]);
                 extras.draw(&mut pass);
@@ -1178,6 +1201,10 @@ impl Renderer {
             .and_then(|hook| hook.sky_environment())
             .map_or(&self.environment.group, |(group, _)| group);
         pass.set_bind_group(2, environment, &[]);
+    }
+
+    pub fn vegetation_stats(&self) -> crate::vegetation::gpu::VegetationStats {
+        self.vegetation.stats()
     }
 
     pub fn set_physical_sky(&mut self, enabled: bool) {

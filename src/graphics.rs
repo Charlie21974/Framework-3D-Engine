@@ -39,6 +39,15 @@ pub enum Quality {
 }
 
 impl Quality {
+    pub fn vegetation_tier(self) -> u8 {
+        match self {
+            Self::Low => 0,
+            Self::Medium => 1,
+            Self::High => 2,
+            Self::Ultra => 3,
+            Self::Cinematic => 4,
+        }
+    }
     pub const ALL: [Self; 5] = [
         Self::Low,
         Self::Medium,
@@ -377,6 +386,7 @@ mod tests {
 
     #[test]
     fn presets_round_trip_and_keep_viewport_preferences() {
+        assert_eq!(Quality::ALL.map(Quality::vegetation_tier), [0, 1, 2, 3, 4]);
         assert_eq!(Settings::default(), Settings::preset(Quality::High));
         let mut settings = Settings::preset(Quality::Ultra);
         settings.resolution = 0.75;

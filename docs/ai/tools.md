@@ -634,16 +634,30 @@ Remove a component from an entity.
 
 ## lighting_get
 
-Read sun, atmosphere, physical sky, time of day and cloud settings.
+Read sun, atmosphere, physical sky, time of day, clouds, wind and terrain. Sample height, normal and wind velocity at optional x, z and time.
 
-No input.
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `time` | number | no |  |
+| `x` | number | no |  |
+| `z` | number | no |  |
 
 <details><summary>Input schema</summary>
 
 ```json
 {
   "additionalProperties": false,
-  "properties": {},
+  "properties": {
+    "time": {
+      "type": "number"
+    },
+    "x": {
+      "type": "number"
+    },
+    "z": {
+      "type": "number"
+    }
+  },
   "required": [],
   "type": "object"
 }
@@ -653,13 +667,16 @@ No input.
 
 ## lighting_set
 
-Change sun, atmosphere or sky settings. Enable sky.enabled to override the panorama and drive sun direction from local solar time. Omitted fields keep their value.
+Edit the scene environment. Use generate.operation=create for a 64 m grass terrain (amplitude 0 for flat), noise or erosion. Stroke points are world [x,z] in order. Flatten samples the first point. Paint uses a zero-based channel. Patch vegetation.wind or vegetation.grass, set grass to null to disable it, or replace scatter layers. Enable sky.enabled to override the panorama and drive sun direction from local solar time. Omitted fields keep their value.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `atmosphere` | object | no |  |
+| `generate` | object | no |  |
 | `sky` | object | no |  |
+| `stroke` | object | no |  |
 | `sun` | object | no |  |
+| `vegetation` | object | no |  |
 
 <details><summary>Input schema</summary>
 
@@ -690,6 +707,60 @@ Change sun, atmosphere or sky settings. Enable sky.enabled to override the panor
           "type": "number"
         }
       },
+      "type": "object"
+    },
+    "generate": {
+      "additionalProperties": false,
+      "properties": {
+        "amplitude": {
+          "maximum": 100,
+          "minimum": 0,
+          "type": "number"
+        },
+        "droplets": {
+          "maximum": 200000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "iterations": {
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "octaves": {
+          "maximum": 12,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "operation": {
+          "enum": [
+            "create",
+            "noise",
+            "thermal",
+            "hydraulic"
+          ]
+        },
+        "ridged": {
+          "type": "boolean"
+        },
+        "scale": {
+          "maximum": 1000,
+          "minimum": 0.1,
+          "type": "number"
+        },
+        "seed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "talus_degrees": {
+          "maximum": 89,
+          "minimum": 1,
+          "type": "number"
+        }
+      },
+      "required": [
+        "operation"
+      ],
       "type": "object"
     },
     "sky": {
@@ -807,6 +878,67 @@ Change sun, atmosphere or sky settings. Enable sky.enabled to override the panor
       "required": [],
       "type": "object"
     },
+    "stroke": {
+      "additionalProperties": false,
+      "properties": {
+        "channel": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "erase": {
+          "type": "boolean"
+        },
+        "falloff": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
+        "mode": {
+          "enum": [
+            "raise",
+            "lower",
+            "smooth",
+            "flatten",
+            "noise",
+            "paint"
+          ]
+        },
+        "points": {
+          "items": {
+            "items": {
+              "maximum": 100000,
+              "minimum": -100000,
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "maxItems": 512,
+          "minItems": 1,
+          "type": "array"
+        },
+        "radius": {
+          "maximum": 20,
+          "minimum": 0.25,
+          "type": "number"
+        },
+        "seed": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "strength": {
+          "maximum": 4,
+          "minimum": 0.02,
+          "type": "number"
+        }
+      },
+      "required": [
+        "mode",
+        "points"
+      ],
+      "type": "object"
+    },
     "sun": {
       "additionalProperties": false,
       "properties": {
@@ -828,6 +960,74 @@ Change sun, atmosphere or sky settings. Enable sky.enabled to override the panor
           "type": "number"
         }
       },
+      "type": "object"
+    },
+    "vegetation": {
+      "additionalProperties": false,
+      "properties": {
+        "grass": {
+          "description": "Partial GrassStyle, including placement.density, height [min,max], width, stiffness and colors.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "scatter": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "color": {
+                "type": "array"
+              },
+              "kind": {
+                "enum": [
+                  "Fern",
+                  "Flower",
+                  "Bush"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "placement": {
+                "type": "object"
+              },
+              "scale": {
+                "type": "array"
+              },
+              "stiffness": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          "maxItems": 3,
+          "type": "array"
+        },
+        "wind": {
+          "additionalProperties": false,
+          "properties": {
+            "direction_deg": {
+              "type": "number"
+            },
+            "gustiness": {
+              "type": "number"
+            },
+            "speed": {
+              "type": "number"
+            },
+            "turbulence": {
+              "type": "number"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "required": [],
       "type": "object"
     }
   },
