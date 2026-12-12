@@ -1,12 +1,11 @@
 // Hillaire 2020 sky LUTs: transmittance, multiple scattering, sky view, and the
-// diffuse sky light (spherical harmonics) plus exposure. Prefixed by frame.wgsl,
+// diffuse sky light (spherical harmonics). Prefixed by frame.wgsl,
 // common.wgsl and transmittance.wgsl.
 
 @group(0) @binding(0) var<uniform> atmosphere: AtmosphereFrame;
 @group(0) @binding(1) var transmittance_lut: texture_2d<f32>;
 @group(0) @binding(2) var multiscatter_lut: texture_2d<f32>;
 @group(0) @binding(3) var sky_view_lut: texture_2d<f32>;
-@group(0) @binding(4) var panorama: texture_2d<f32>;
 @group(0) @binding(5) var clamp_sampler: sampler;
 @group(0) @binding(6) var wrap_sampler: sampler;
 @group(0) @binding(7) var transmittance_out: texture_storage_2d<rgba16float, write>;
@@ -164,17 +163,11 @@ fn sky_view_main(@builtin(global_invocation_id) id: vec3<u32>) {
 var<workgroup> partial: array<array<vec3<f32>, 9>, 64>;
 
 fn sky_radiance(direction: vec3<f32>) -> vec3<f32> {
-    if atmosphere.hdri.x > 0.5 {
-        if atmosphere.hdri.w < 0.5 {
-            return vec3<f32>(0.0);
-        }
-        return textureSampleLevel(panorama, wrap_sampler, panorama_uv(direction), 4.0).rgb;
-    }
     let uv = sky_view_uv(camera_radius(), direction);
     return textureSampleLevel(sky_view_lut, wrap_sampler, uv, 0.0).rgb;
 }
 
-// Projects the sky onto order-2 SH (cosine convolved, divided by pi) and sets exposure.
+// Projects the sky onto order-2 SH (cosine convolved, divided by pi).
 @compute @workgroup_size(64)
 fn lighting_main(@builtin(local_invocation_index) thread: u32) {
     let per_thread = 16u;
@@ -211,19 +204,4 @@ fn lighting_main(@builtin(local_invocation_index) thread: u32) {
     for (var k = 0u; k < 9u; k++) {
         lighting.sh[k] = vec4<f32>(total[k] * weight * band[k], 0.0);
     }
-    var up_basis = sh_basis(vec3<f32>(0.0, 1.0, 0.0));
-    var up = vec3<f32>(0.0);
-    for (var k = 0u; k < 9u; k++) {
-        up += total[k] * weight * band[k] * up_basis[k];
-    }
-    let sky = PI * luminance(max(up, vec3<f32>(0.0)));
-    let direct = luminance(atmosphere.light_radiance.rgb) * max(atmosphere.light.y, 0.0);
-    var exposure = atmosphere.hdri.z;
-    if atmosphere.hdri.x < 0.5 {
-        // Partial adaptation: noon sits at the exposure scale, dusk and night are lifted
-        // but stay darker than day.
-        let adapted = min(pow(max(sky + direct, 1.0e-6), -0.8), 60.0);
-        exposure = atmosphere.ground_albedo.w * adapted;
-    }
-    lighting.exposure = vec4<f32>(exposure, sky, direct, 0.0);
 }

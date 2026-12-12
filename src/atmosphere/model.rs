@@ -51,8 +51,8 @@ impl Model {
     pub fn extinction(&self, altitude: f32) -> Vec3 {
         let altitude = altitude.max(0.0);
         let rayleigh = self.rayleigh_scattering * (-altitude / self.rayleigh_scale_height).exp();
-        let mie = (self.mie_scattering + self.mie_absorption)
-            * (-altitude / self.mie_scale_height).exp();
+        let mie =
+            (self.mie_scattering + self.mie_absorption) * (-altitude / self.mie_scale_height).exp();
         let ozone = self.ozone_absorption
             * (1.0 - (altitude - self.ozone_center).abs() / self.ozone_half_width).max(0.0);
         rayleigh + Vec3::splat(mie) + ozone
@@ -103,6 +103,7 @@ fn distance_to_top(model: &Model, r: f32, mu: f32) -> f32 {
 }
 
 /// Bruneton's transmittance LUT parameterization: (r, mu) to uv.
+#[cfg(test)]
 pub fn transmittance_uv(model: &Model, r: f32, mu: f32) -> [f32; 2] {
     let (bottom, top) = (model.bottom_radius, model.top_radius);
     let h = (top * top - bottom * bottom).sqrt();
@@ -113,6 +114,7 @@ pub fn transmittance_uv(model: &Model, r: f32, mu: f32) -> [f32; 2] {
 }
 
 /// Inverse of [`transmittance_uv`].
+#[cfg(test)]
 pub fn transmittance_r_mu(model: &Model, [x_mu, x_r]: [f32; 2]) -> (f32, f32) {
     let (bottom, top) = (model.bottom_radius, model.top_radius);
     let h = (top * top - bottom * bottom).sqrt();
@@ -131,6 +133,7 @@ pub fn transmittance_r_mu(model: &Model, [x_mu, x_r]: [f32; 2]) -> (f32, f32) {
 /// Sky-view LUT parameterization: a direction seen from radius `r` to uv. U is the absolute
 /// azimuth (it wraps). V spends half of the texture above the horizon and half below,
 /// with texels packed toward the horizon where the sky changes fastest.
+#[cfg(test)]
 pub fn sky_view_uv(model: &Model, r: f32, direction: Vec3) -> [f32; 2] {
     let horizon = horizon_zenith_angle(model, r);
     let theta = direction.y.clamp(-1.0, 1.0).acos();
@@ -146,6 +149,7 @@ pub fn sky_view_uv(model: &Model, r: f32, direction: Vec3) -> [f32; 2] {
 }
 
 /// Inverse of [`sky_view_uv`].
+#[cfg(test)]
 pub fn sky_view_direction(model: &Model, r: f32, [u, v]: [f32; 2]) -> Vec3 {
     let horizon = horizon_zenith_angle(model, r);
     let theta = if v < 0.5 {
@@ -164,6 +168,7 @@ pub fn sky_view_direction(model: &Model, r: f32, [u, v]: [f32; 2]) -> Vec3 {
 }
 
 /// Angle from the zenith to the geometric horizon, slightly over 90° above the ground.
+#[cfg(test)]
 pub fn horizon_zenith_angle(model: &Model, r: f32) -> f32 {
     let r = r.max(model.bottom_radius + 1e-4);
     std::f32::consts::PI - (model.bottom_radius / r).clamp(-1.0, 1.0).asin()
@@ -188,9 +193,10 @@ mod tests {
         for &(altitude, mu) in &[
             (0.01, 1.0),
             (0.01, 0.2),
-            (0.01, -0.05),
+            // Downward rays must clear the ground to reach the top boundary.
+            (0.01, -0.001),
             (2.0, 0.6),
-            (30.0, -0.3),
+            (30.0, -0.09),
             (99.0, 0.0),
         ] {
             let r = model.bottom_radius + altitude;
@@ -258,7 +264,7 @@ mod tests {
         assert!(level > 0.4 && level < 0.5);
         // The first degree above the horizon takes more texels than the top 10 degrees.
         let above = |degrees: f32| {
-            let angle = degrees.to_radians();
+            let angle = std::f32::consts::FRAC_PI_2 - horizon + degrees.to_radians();
             sky_view_uv(&model, r, Vec3::new(angle.cos(), angle.sin(), 0.0))[1]
         };
         assert!(above(0.0) - above(1.0) > above(80.0) - above(90.0));

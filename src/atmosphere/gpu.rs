@@ -1,17 +1,13 @@
 //! The atmosphere's GPU resources: sky LUTs, cloud noise and targets, the sky draw and the
 //! bind group scene shading samples.
 
-use std::{sync::mpsc::TryRecvError, time::Duration};
+use crate::render::{DEPTH_FORMAT, HDR_FORMAT, HookFrame, SkyLighting, ViewportHook};
 
 use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::wgpu;
 use glam::{Mat4, Vec3};
 
-use super::{
-    SkyMode, SkySettings, hdri,
-    model::{Model, luminance},
-    timing::PassTimer,
-};
+use super::model::{Model, luminance};
 
 const LUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const NOISE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -26,8 +22,6 @@ const SHADOW_SIZE: u32 = 256;
 const SHADOW_EXTENT: f32 = 4000.0;
 /// Wind offsets wrap at the weather tile, a multiple of every noise tile in clouds.wgsl.
 const WIND_WRAP: f32 = 70_000.0;
-/// Exposure at noon, matching the brightness of the engine's previous fixed sun (3.2).
-const EXPOSURE_SCALE: f32 = 3.2;
 const SUN_ANGULAR_RADIUS: f32 = 0.004_675;
 const MOON_ANGULAR_RADIUS: f32 = 0.0045;
 /// Full moon illuminance relative to the sun. The real ratio is about 2.5e-6; this is
@@ -49,7 +43,6 @@ struct FrameUniform {
     moon: [f32; 4],
     moon_illuminance: [f32; 4],
     light: [f32; 4],
-    light_radiance: [f32; 4],
     light_top: [f32; 4],
     rayleigh: [f32; 4],
     mie: [f32; 4],
@@ -60,44 +53,13 @@ struct FrameUniform {
     cloud_motion: [f32; 4],
     cloud_shadow_map: [f32; 4],
     fog: [f32; 4],
-    hdri: [f32; 4],
     size: [f32; 4],
-}
-
-/// What the camera sees this frame.
-pub struct AtmosphereCamera {
-    pub view_projection: Mat4,
-    /// World-space eye in metres; y is the height above the ground.
-    pub eye: Vec3,
-    /// Render target size in pixels.
-    pub size: [u32; 2],
-}
-
-/// The main directional light (sun, or moon at night, or the HDRI's sun).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Light {
-    /// Toward the light.
-    pub direction: Vec3,
-    /// Illuminance at the ground before exposure.
-    pub illuminance: Vec3,
-    /// False when the light is below the horizon or absent; skip its shadow map.
-    pub visible: bool,
-}
-
-/// Measured GPU time of the atmosphere's compute work.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Timings {
-    /// Sky LUTs and lighting (only on frames where the sky changed).
-    pub sky: Option<Duration>,
-    /// Cloud raymarch, temporal resolve and shadow map.
-    pub clouds: Option<Duration>,
 }
 
 struct CloudTargets {
     size: [u32; 2],
     march: wgpu::BindGroup,
     resolve: [wgpu::BindGroup; 2],
-    resolved: [wgpu::TextureView; 2],
 }
 
 struct Layouts {
@@ -140,7 +102,6 @@ struct Views {
     detail: wgpu::TextureView,
     weather: wgpu::TextureView,
     shadow: wgpu::TextureView,
-    panorama: wgpu::TextureView,
 }
 
 struct Groups {
@@ -150,17 +111,6 @@ struct Groups {
     lighting: wgpu::BindGroup,
     noise: wgpu::BindGroup,
     shadow: wgpu::BindGroup,
-}
-
-#[derive(Default)]
-struct HdriState {
-    /// Name of the panorama in the texture.
-    loaded: Option<String>,
-    /// Name being decoded, and its channel.
-    pending: Option<(String, hdri::Pending)>,
-    /// Names that failed, so they aren't retried every frame.
-    failed: Option<String>,
-    sun: Option<hdri::Sun>,
 }
 
 pub struct Atmosphere {
@@ -176,26 +126,24 @@ pub struct Atmosphere {
     parity: usize,
     noise_ready: bool,
     model_key: Option<[f32; 4]>,
-    sky_key: Option<Vec<f32>>,
+    sky_key: Option<[f32; 11]>,
     history_valid: bool,
     previous_view_projection: Mat4,
     wind_offset: [f32; 2],
     frame_index: u32,
-    hdri: HdriState,
-    light: Light,
-    timer: Option<PassTimer>,
-    sky_updates: u64,
+    forward: wgpu::BindGroup,
+    shadow_map: [f32; 4],
+    readback: wgpu::Buffer,
+    output: SkyLighting,
+    samples: u32,
+    last_time: f32,
 }
 
 impl Atmosphere {
-    /// `color_format`, `depth_format` and `sample_counts` describe the forward pass the sky
-    /// is drawn into.
     pub fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        color_format: wgpu::TextureFormat,
-        depth_format: wgpu::TextureFormat,
-        sample_counts: &[u32],
+        frame_layout: &wgpu::BindGroupLayout,
+        environment_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let frame = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Atmosphere frame"),
@@ -205,8 +153,8 @@ impl Atmosphere {
         });
         let lighting = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Atmosphere sky lighting"),
-            size: 10 * 16,
-            usage: wgpu::BufferUsages::STORAGE,
+            size: 9 * 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let sampler = |label, repeat_u: bool, repeat_vw: bool| {
@@ -265,20 +213,33 @@ impl Atmosphere {
             ),
             weather: storage_2d("Cloud weather map", [WEATHER_SIZE; 2], NOISE_FORMAT),
             shadow: storage_2d("Cloud shadow map", [SHADOW_SIZE; 2], NOISE_FORMAT),
-            panorama: upload_panorama(
-                device,
-                queue,
-                &[(1, 1, vec![[half::f16::ZERO; 4]])],
-            ),
         };
         let layouts = Layouts::new(device);
         let pipelines = Pipelines::new(
             device,
             &layouts,
-            color_format,
-            depth_format,
-            sample_counts,
+            frame_layout,
+            HDR_FORMAT,
+            DEPTH_FORMAT,
+            &[1, 4],
         );
+        // Group 2 has the same two filterable views and sampler as the HDRI path.
+        let forward = bind_group(
+            device,
+            "Sky view and cloud shadow",
+            environment_layout,
+            &[
+                (0, view(&views.sky_view)),
+                (1, wgpu::BindingResource::Sampler(&samplers.wrap)),
+                (2, view(&views.shadow)),
+            ],
+        );
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Sky SH readback"),
+            size: lighting.size(),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let groups = Groups::new(device, &layouts, &views, &samplers, &frame, &lighting);
         let scene_groups = std::array::from_fn(|_| {
             scene_group(
@@ -309,121 +270,41 @@ impl Atmosphere {
             previous_view_projection: Mat4::IDENTITY,
             wind_offset: [0.0; 2],
             frame_index: 0,
-            hdri: HdriState::default(),
-            light: Light {
-                direction: Vec3::Y,
-                illuminance: Vec3::ZERO,
-                visible: false,
+            forward,
+            shadow_map: [0.; 4],
+            readback,
+            output: SkyLighting {
+                sun_transmittance: Vec3::ONE,
+                ambient_sh: [Vec3::ZERO; 9],
             },
-            timer: PassTimer::new(device, queue),
-            sky_updates: 0,
+            samples: 1,
+            last_time: 0.,
         }
     }
 
-    /// The bind group layout scene shaders use for `shading_wgsl`.
-    pub fn scene_layout(&self) -> &wgpu::BindGroupLayout {
-        &self.layouts.scene
-    }
-
-    /// The bind group for scene shading and the sky draw, valid after `update`.
-    pub fn scene_group(&self) -> &wgpu::BindGroup {
-        &self.scene_groups[self.parity]
-    }
-
-    pub fn light(&self) -> Light {
-        self.light
-    }
-
-    pub fn timings(&self) -> Timings {
-        let latest = self.timer.as_ref().map_or([None; 2], |timer| timer.latest);
-        Timings {
-            sky: latest[0],
-            clouds: latest[1],
-        }
-    }
-
-    /// How many times the sky-view LUT has been recomputed.
-    pub fn sky_updates(&self) -> u64 {
-        self.sky_updates
-    }
-
-    /// Advance clouds, recompute what changed and submit the atmosphere's compute work.
-    /// Call once per frame before submitting the passes that draw the sky or shade with it.
-    pub fn update(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        settings: &SkySettings,
-        camera: &AtmosphereCamera,
-        dt: f32,
-    ) {
-        let settings = settings.sanitized();
-        if let Some(timer) = &mut self.timer {
-            timer.poll(device);
-        }
-        self.poll_hdri(device, queue, &settings);
-        let hdri_mode = settings.mode == SkyMode::Hdri;
-        let panorama_ready = hdri_mode && self.hdri.loaded.is_some();
-        let clouds_on = !hdri_mode && settings.clouds.enabled && settings.clouds.coverage > 0.0;
+    fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, camera: &HookFrame) {
+        let settings = camera.sky;
+        let dt = camera.time - self.last_time;
+        self.last_time = camera.time;
+        self.samples = camera.sample_count;
+        let clouds_on = settings.clouds.enabled && settings.clouds.coverage > 0.0;
 
         let model = Model::earth(settings.haze, Vec3::splat(0.3));
         let time = settings.time_of_day;
         let altitude = (camera.eye.y.max(0.0) + 2.0) * 0.001;
-        let sun = time.sun_direction();
+        let sun = camera.sun_direction;
         let moon = time.moon_direction();
-        let sun_top = if hdri_mode { Vec3::ZERO } else { Vec3::ONE };
-        let moon_top = if hdri_mode {
-            Vec3::ZERO
+        let sun_top = camera.sun_color * camera.sun_intensity;
+        let moon_top = MOON_TINT * MOON_ILLUMINANCE * time.moon_illumination();
+        self.output.sun_transmittance =
+            model.light_transmittance(altitude, sun, SUN_ANGULAR_RADIUS);
+        let sun_ground = sun_top * self.output.sun_transmittance;
+        let moon_ground = moon_top * model.light_transmittance(altitude, moon, MOON_ANGULAR_RADIUS);
+        let (light, light_top, visible) = if luminance(sun_ground) >= luminance(moon_ground) {
+            (sun, sun_top, luminance(sun_ground) > 1e-5)
         } else {
-            MOON_TINT * MOON_ILLUMINANCE * time.moon_illumination()
+            (moon, moon_top, luminance(moon_ground) > 1e-7)
         };
-        let sun_ground = sun_top * model.light_transmittance(altitude, sun, SUN_ANGULAR_RADIUS);
-        let moon_ground =
-            moon_top * model.light_transmittance(altitude, moon, MOON_ANGULAR_RADIUS);
-        let (light, light_top) = if hdri_mode {
-            match self.hdri.sun.filter(|_| panorama_ready) {
-                Some(hdri_sun) => {
-                    let illuminance = hdri_sun.illuminance * settings.hdri_sun;
-                    let direction = hdri_sun.direction(settings.hdri_rotation.to_radians());
-                    (
-                        Light {
-                            direction,
-                            illuminance,
-                            visible: settings.hdri_sun > 0.0 && direction.y > -0.05,
-                        },
-                        illuminance,
-                    )
-                }
-                None => (
-                    Light {
-                        direction: Vec3::Y,
-                        illuminance: Vec3::ZERO,
-                        visible: false,
-                    },
-                    Vec3::ZERO,
-                ),
-            }
-        } else if luminance(sun_ground) >= luminance(moon_ground) {
-            let visible = luminance(sun_ground) > 1e-5;
-            (
-                Light {
-                    direction: sun,
-                    illuminance: sun_ground,
-                    visible,
-                },
-                sun_top,
-            )
-        } else {
-            (
-                Light {
-                    direction: moon,
-                    illuminance: moon_ground,
-                    visible: luminance(moon_ground) > 1e-7,
-                },
-                moon_top,
-            )
-        };
-        self.light = light;
 
         // Wind blows toward `wind_direction`, measured clockwise from north (-Z).
         let heading = (settings.clouds.wind_direction + time.north).to_radians();
@@ -439,7 +320,7 @@ impl Atmosphere {
             self.ensure_cloud_targets(device, camera.size, settings.clouds.quality.divisor());
         }
         let cloud_size = self.clouds.as_ref().map_or([1, 1], |targets| targets.size);
-        let exposure_scale = EXPOSURE_SCALE * settings.exposure.exp2();
+
         let shadow_center = (glam::Vec2::new(camera.eye.x, camera.eye.z)
             / (SHADOW_EXTENT / SHADOW_SIZE as f32))
             .round()
@@ -450,11 +331,10 @@ impl Atmosphere {
             celestial: Mat4::from_mat3(time.celestial_frame()).to_cols_array_2d(),
             eye: camera.eye.extend(altitude).to_array(),
             sun: sun.extend(SUN_ANGULAR_RADIUS.cos()).to_array(),
-            sun_illuminance: sun_top.extend(f32::from(!hdri_mode)).to_array(),
+            sun_illuminance: sun_top.extend(1.0).to_array(),
             moon: moon.extend(time.moon_illumination()).to_array(),
             moon_illuminance: moon_top.extend(MOON_ANGULAR_RADIUS.cos()).to_array(),
-            light: light.direction.extend(f32::from(light.visible)).to_array(),
-            light_radiance: light.illuminance.extend(0.0).to_array(),
+            light: light.extend(f32::from(visible)).to_array(),
             light_top: light_top.extend(0.0).to_array(),
             rayleigh: model
                 .rayleigh_scattering
@@ -473,7 +353,7 @@ impl Atmosphere {
                 model.ozone_half_width,
                 settings.night_sky,
             ],
-            ground_albedo: model.ground_albedo.extend(exposure_scale).to_array(),
+            ground_albedo: model.ground_albedo.extend(0.0).to_array(),
             clouds: [
                 settings.clouds.coverage,
                 settings.clouds.density,
@@ -493,12 +373,6 @@ impl Atmosphere {
                 if self.history_valid { 0.9 } else { 0.0 },
                 (self.frame_index % 1024) as f32,
             ],
-            hdri: [
-                f32::from(hdri_mode),
-                settings.hdri_rotation.to_radians(),
-                settings.hdri_intensity * settings.exposure.exp2(),
-                f32::from(panorama_ready),
-            ],
             size: [
                 cloud_size[0] as f32,
                 cloud_size[1] as f32,
@@ -506,6 +380,7 @@ impl Atmosphere {
                 0.0,
             ],
         };
+        self.shadow_map = uniform.cloud_shadow_map;
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&uniform));
         let model_key = [
             settings.haze,
@@ -514,7 +389,7 @@ impl Atmosphere {
             model.top_radius,
         ];
         let model_changed = self.model_key != Some(model_key);
-        let sky_key = vec![
+        let sky_key = [
             sun.x,
             sun.y,
             sun.z,
@@ -522,18 +397,10 @@ impl Atmosphere {
             moon.y,
             moon.z,
             moon_top.x,
-            light.illuminance.x,
-            light.illuminance.y,
-            light.illuminance.z,
-            light.direction.y,
-            f32::from(light.visible),
-            (altitude * 20.0).round(),
-            f32::from(hdri_mode),
-            f32::from(panorama_ready),
-            settings.hdri_rotation,
-            settings.hdri_intensity,
-            settings.exposure,
-            settings.haze,
+            sun_top.x,
+            sun_top.y,
+            sun_top.z,
+            (altitude * 1000.0).round(),
         ];
         let sky_changed = model_changed
             || self.sky_key.as_ref().is_none_or(|previous| {
@@ -546,14 +413,18 @@ impl Atmosphere {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Atmosphere"),
         });
-        if !self.noise_ready {
+        if clouds_on && !self.noise_ready {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Cloud noise generation"),
                 timestamp_writes: None,
             });
             pass.set_bind_group(0, &self.groups.noise, &[]);
             pass.set_pipeline(&self.pipelines.base_noise);
-            pass.dispatch_workgroups(BASE_NOISE_SIZE / 4, BASE_NOISE_SIZE / 4, BASE_NOISE_SIZE / 4);
+            pass.dispatch_workgroups(
+                BASE_NOISE_SIZE / 4,
+                BASE_NOISE_SIZE / 4,
+                BASE_NOISE_SIZE / 4,
+            );
             pass.set_pipeline(&self.pipelines.detail_noise);
             pass.dispatch_workgroups(
                 DETAIL_NOISE_SIZE / 4,
@@ -567,7 +438,7 @@ impl Atmosphere {
         if sky_changed {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Sky LUTs"),
-                timestamp_writes: self.timer.as_mut().map(|timer| timer.writes(0)),
+                timestamp_writes: None,
             });
             if model_changed {
                 pass.set_pipeline(&self.pipelines.transmittance);
@@ -577,7 +448,7 @@ impl Atmosphere {
                 pass.set_bind_group(0, &self.groups.multiscatter, &[]);
                 dispatch_2d(&mut pass, MULTISCATTER_SIZE);
             }
-            if !hdri_mode {
+            {
                 pass.set_pipeline(&self.pipelines.sky_view);
                 pass.set_bind_group(0, &self.groups.sky_view, &[]);
                 dispatch_2d(&mut pass, SKY_VIEW_SIZE);
@@ -587,13 +458,27 @@ impl Atmosphere {
             pass.dispatch_workgroups(1, 1, 1);
             self.model_key = Some(model_key);
             self.sky_key = Some(sky_key);
-            self.sky_updates += 1;
+            drop(pass);
+            encoder.copy_buffer_to_buffer(
+                &self.lighting,
+                0,
+                &self.readback,
+                0,
+                self.lighting.size(),
+            );
+            queue.submit([encoder.finish()]);
+            self.read_sh(device);
+            if !clouds_on {
+                self.history_valid = false;
+                return;
+            }
+            encoder = device.create_command_encoder(&Default::default());
         }
         if clouds_on && let Some(targets) = &self.clouds {
             let next = 1 - self.parity;
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Volumetric clouds"),
-                timestamp_writes: self.timer.as_mut().map(|timer| timer.writes(1)),
+                timestamp_writes: None,
             });
             pass.set_pipeline(&self.pipelines.march);
             pass.set_bind_group(0, &targets.march, &[]);
@@ -612,32 +497,36 @@ impl Atmosphere {
         } else {
             self.history_valid = false;
         }
-        let slot = self
-            .timer
-            .as_mut()
-            .and_then(|timer| timer.resolve(&mut encoder));
-        queue.submit([encoder.finish()]);
-        if let (Some(timer), Some(slot)) = (&mut self.timer, slot) {
-            timer.map(slot);
+        if clouds_on {
+            queue.submit([encoder.finish()]);
         }
         self.previous_view_projection = camera.view_projection;
         self.frame_index = self.frame_index.wrapping_add(1);
     }
 
-    /// Draw the sky behind everything in a forward pass whose depth was cleared to 1.
-    /// Changes the pass's pipeline and bind group 0.
-    pub fn draw_sky(&self, pass: &mut wgpu::RenderPass<'_>, samples: u32) {
-        let Some((_, pipeline)) = self
-            .pipelines
-            .sky
-            .iter()
-            .find(|(count, _)| *count == samples)
-        else {
-            return;
-        };
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, self.scene_group(), &[]);
-        pass.draw(0..3, 0..1);
+    // The renderer consumes this frame's coefficients synchronously. Only map on LUT changes.
+    fn read_sh(&mut self, device: &wgpu::Device) {
+        let slice = self.readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("sky projection");
+        rx.recv().expect("sky readback").expect("sky mapping");
+        {
+            let data = slice.get_mapped_range();
+            for (coefficient, value) in self
+                .output
+                .ambient_sh
+                .iter_mut()
+                .zip(bytemuck::cast_slice::<u8, [f32; 4]>(&data))
+            {
+                *coefficient = Vec3::from_slice(value);
+            }
+        }
+        self.readback.unmap();
     }
 
     fn ensure_cloud_targets(&mut self, device: &wgpu::Device, size: [u32; 2], divisor: u32) {
@@ -711,77 +600,33 @@ impl Atmosphere {
             size,
             march,
             resolve,
-            resolved,
         });
         self.history_valid = false;
     }
-
-    fn rebuild_scene_groups(&mut self, device: &wgpu::Device) {
-        self.scene_groups = std::array::from_fn(|index| {
-            let clouds = self
-                .clouds
-                .as_ref()
-                .map_or(&self.views.shadow, |targets| &targets.resolved[index]);
-            scene_group(
-                device,
-                &self.layouts.scene,
-                &self.views,
-                clouds,
-                &self.samplers,
-                &self.frame,
-                &self.lighting,
-            )
-        });
-    }
-
-    fn poll_hdri(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, settings: &SkySettings) {
-        if let Some((name, receiver)) = &self.hdri.pending {
-            match receiver.try_recv() {
-                Ok(Ok(panorama)) => {
-                    self.views.panorama = upload_panorama(device, queue, &panorama.levels);
-                    self.hdri.sun = panorama.sun;
-                    self.hdri.loaded = Some(name.clone());
-                    self.hdri.pending = None;
-                    self.groups =
-                        Groups::new(device, &self.layouts, &self.views, &self.samplers, &self.frame, &self.lighting);
-                    self.rebuild_scene_groups(device);
-                    self.sky_key = None;
-                }
-                Ok(Err(error)) => {
-                    eprintln!("Could not load the HDRI sky {name}: {error}");
-                    self.hdri.failed = Some(name.clone());
-                    self.hdri.pending = None;
-                }
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => self.hdri.pending = None,
-            }
-        }
-        if settings.mode != SkyMode::Hdri {
-            return;
-        }
-        let Some(name) = &settings.hdri else {
-            return;
-        };
-        let wanted = Some(name);
-        if self.hdri.loaded.as_ref() == wanted
-            || self.hdri.failed.as_ref() == wanted
-            || self.hdri.pending.as_ref().map(|(pending, _)| pending) == wanted
-        {
-            return;
-        }
-        match hdri::resolve(name) {
-            Some(path) => {
-                let max_side = device.limits().max_texture_dimension_2d;
-                self.hdri.pending = Some((name.clone(), hdri::load_async(path, max_side)));
-            }
-            None => {
-                eprintln!("The HDRI sky {name} was not found under assets/.");
-                self.hdri.failed = Some(name.clone());
-            }
-        }
-    }
 }
 
+impl ViewportHook for Atmosphere {
+    fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: &HookFrame) {
+        self.update(device, queue, frame);
+    }
+    fn lighting(&self) -> Option<SkyLighting> {
+        Some(self.output)
+    }
+    fn sky_environment(&self) -> Option<(&wgpu::BindGroup, [f32; 4])> {
+        Some((&self.forward, self.shadow_map))
+    }
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        let (_, pipeline) = self
+            .pipelines
+            .sky
+            .iter()
+            .find(|(count, _)| *count == self.samples)
+            .expect("supported viewport samples");
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(1, &self.scene_groups[self.parity], &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
 impl Layouts {
     fn new(device: &wgpu::Device) -> Self {
         let compute = wgpu::ShaderStages::COMPUTE;
@@ -861,18 +706,29 @@ impl Layouts {
             ),
             multiscatter: layout(
                 "Multiple scattering LUT pass",
-                &[uniform(0), tex(1), samp(5), store(8, LUT_FORMAT, d2)],
+                &[
+                    uniform(0),
+                    tex(1),
+                    tex(2),
+                    samp(5),
+                    store(8, LUT_FORMAT, d2),
+                ],
             ),
             sky_view: layout(
                 "Sky-view LUT pass",
-                &[uniform(0), tex(1), tex(2), samp(5), store(9, LUT_FORMAT, d2)],
+                &[
+                    uniform(0),
+                    tex(1),
+                    tex(2),
+                    samp(5),
+                    store(9, LUT_FORMAT, d2),
+                ],
             ),
             lighting: layout(
                 "Sky lighting pass",
                 &[
                     uniform(0),
                     tex(3),
-                    tex(4),
                     samp(6),
                     storage_buffer(10, false, compute),
                 ],
@@ -926,6 +782,7 @@ impl Layouts {
                 &[
                     uniform(0),
                     sampled(4, d3, compute),
+                    sampled(5, d3, compute),
                     tex(6),
                     samp(7),
                     store(19, NOISE_FORMAT, d2),
@@ -948,7 +805,6 @@ impl Layouts {
                     scene_texture(3),
                     scene_texture(4),
                     scene_texture(5),
-                    scene_texture(6),
                     scene_sampler(7),
                     scene_sampler(8),
                 ],
@@ -961,6 +817,7 @@ impl Pipelines {
     fn new(
         device: &wgpu::Device,
         layouts: &Layouts,
+        frame_layout: &wgpu::BindGroupLayout,
         color_format: wgpu::TextureFormat,
         depth_format: wgpu::TextureFormat,
         sample_counts: &[u32],
@@ -991,7 +848,7 @@ impl Pipelines {
         };
         let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Sky draw"),
-            bind_group_layouts: &[&layouts.scene],
+            bind_group_layouts: &[frame_layout, &layouts.scene],
             push_constant_ranges: &[],
         });
         let sky_pipelines = sample_counts
@@ -1074,6 +931,9 @@ impl Groups {
                 &[
                     uniform(),
                     (1, view(&views.transmittance)),
+                    // WGSL requires the shared integrate() read slot even in the isotropic
+                    // branch. Bind a distinct view so the output is never sampled.
+                    (2, view(&views.transmittance)),
                     (5, sampler(&samplers.clamp)),
                     (8, view(&views.multiscatter)),
                 ],
@@ -1097,7 +957,6 @@ impl Groups {
                 &[
                     uniform(),
                     (3, view(&views.sky_view)),
-                    (4, view(&views.panorama)),
                     (6, sampler(&samplers.wrap)),
                     (10, lighting.as_entire_binding()),
                 ],
@@ -1119,6 +978,7 @@ impl Groups {
                 &[
                     uniform(),
                     (4, view(&views.base)),
+                    (5, view(&views.detail)),
                     (6, view(&views.weather)),
                     (7, sampler(&samplers.noise)),
                     (19, view(&views.shadow)),
@@ -1148,7 +1008,6 @@ fn scene_group(
             (3, view(&views.transmittance)),
             (4, view(clouds)),
             (5, view(&views.shadow)),
-            (6, view(&views.panorama)),
             (7, sampler(&samplers.wrap)),
             (8, sampler(&samplers.clamp)),
         ],
@@ -1222,51 +1081,6 @@ fn texture(
         .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-fn upload_panorama(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    levels: &[(u32, u32, Vec<[half::f16; 4]>)],
-) -> wgpu::TextureView {
-    let (width, height, _) = levels[0];
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("HDRI sky panorama"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: levels.len() as u32,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    for (level, (width, height, texels)) in levels.iter().enumerate() {
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: level as u32,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::cast_slice(texels),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 8),
-                rows_per_image: Some(*height),
-            },
-            wgpu::Extent3d {
-                width: *width,
-                height: *height,
-                depth_or_array_layers: 1,
-            },
-        );
-    }
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
-}
-
 fn dispatch_2d(pass: &mut wgpu::ComputePass<'_>, [width, height]: [u32; 2]) {
     pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
 }
-

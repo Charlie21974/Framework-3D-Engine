@@ -151,6 +151,8 @@ pub struct Scene {
     pub sun: Sun,
     #[serde(default)]
     pub atmosphere: Atmosphere,
+    #[serde(default)]
+    pub sky: crate::atmosphere::SkySettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdri: Option<crate::library::LibrarySource>,
     #[serde(default)]
@@ -245,6 +247,7 @@ impl Scene {
             entities: Vec::new(),
             sun: Sun::default(),
             atmosphere: Atmosphere::default(),
+            sky: Default::default(),
             hdri: None,
             post: Default::default(),
         }

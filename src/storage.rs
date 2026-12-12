@@ -634,6 +634,28 @@ mod tests {
     }
 
     #[test]
+    fn physical_sky_undo_redo_and_reopen() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sky.fw3d");
+        let mut scene = Scene::empty();
+        let mut history = crate::history::History::default();
+        let before = scene.clone();
+        scene.sky.enabled = true;
+        scene.sky.time_of_day.hour = 17.25;
+        scene.sky.clouds.coverage = 0.73;
+        scene.sky.haze = 3.0;
+        let edited = scene.sky;
+        history.record("Sky", None, before, std::time::Instant::now());
+        history.undo(&mut scene).unwrap();
+        assert_eq!(scene.sky, Default::default());
+        history.redo(&mut scene).unwrap();
+        assert_eq!(scene.sky, edited);
+        save(&path, &scene, &[])?;
+        assert_eq!(load(&path)?.0.sky, edited);
+        Ok(())
+    }
+
+    #[test]
     fn opens_phase_two_scenes_without_atmosphere_fields() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("legacy.fw3d");
@@ -645,10 +667,15 @@ mod tests {
         let legacy = document["scene"].as_object_mut().unwrap();
         legacy.remove("atmosphere");
         legacy.remove("post");
+        legacy.remove("sky");
         legacy["sun"].as_object_mut().unwrap().remove("color");
         fs::write(&path, serde_json::to_vec(&document)?)?;
         let (scene, _) = load(&path)?;
         assert!(scene.atmosphere == Atmosphere::default());
+        assert_eq!(scene.sky, crate::atmosphere::SkySettings::default());
+        let old_path = directory.path().join("legacy.mosswood");
+        fs::copy(&path, &old_path)?;
+        assert_eq!(load(&old_path)?.0.sky, scene.sky);
         assert_eq!(scene.sun.color, glam::Vec3::ONE);
         assert_eq!(scene.post, crate::post::PostSettings::default());
         Ok(())

@@ -7,6 +7,5 @@
 @group(ATMOSPHERE_GROUP) @binding(3) var transmittance_lut: texture_2d<f32>;
 @group(ATMOSPHERE_GROUP) @binding(4) var cloud_layer: texture_2d<f32>;
 @group(ATMOSPHERE_GROUP) @binding(5) var cloud_shadow_texture: texture_2d<f32>;
-@group(ATMOSPHERE_GROUP) @binding(6) var sky_panorama: texture_2d<f32>;
 @group(ATMOSPHERE_GROUP) @binding(7) var wrap_sampler: sampler;
 @group(ATMOSPHERE_GROUP) @binding(8) var clamp_sampler: sampler;

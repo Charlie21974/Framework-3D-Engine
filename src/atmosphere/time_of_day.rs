@@ -93,7 +93,11 @@ impl TimeOfDay {
     /// Unit vector toward the sun in world space.
     pub fn sun_direction(&self) -> Vec3 {
         let (_, declination) = equatorial(self.sun_longitude());
-        self.to_world(local(self.hour_angle(), declination, self.latitude_radians()))
+        self.to_world(local(
+            self.hour_angle(),
+            declination,
+            self.latitude_radians(),
+        ))
     }
 
     /// Unit vector toward the moon in world space.
@@ -138,7 +142,7 @@ impl TimeOfDay {
     }
 
     /// Local (east, north, up) to world, applying the compass rotation.
-    fn to_world(&self, local: Vec3) -> Vec3 {
+    fn to_world(self, local: Vec3) -> Vec3 {
         let world = Vec3::new(local.x, local.z, -local.y);
         let rotation = Mat3::from_rotation_y(-self.north.to_radians());
         (rotation * world).normalize()
@@ -198,9 +202,15 @@ mod tests {
         let evening = time(17.0, 80, 47.0).sun_direction();
         assert!(evening.x < -0.5, "evening sun is west: {evening}");
         let noon = time(12.0, 80, 47.0).sun_direction();
-        assert!(noon.z > 0.6 && noon.x.abs() < 1e-3, "noon sun is south (+Z): {noon}");
+        assert!(
+            noon.z > 0.6 && noon.x.abs() < 1e-3,
+            "noon sun is south (+Z): {noon}"
+        );
         let southern = time(12.0, 80, -35.0).sun_direction();
-        assert!(southern.z < -0.6, "southern hemisphere noon sun is north: {southern}");
+        assert!(
+            (southern.z + 35.0_f32.to_radians().sin()).abs() < 0.01,
+            "southern hemisphere noon sun is north: {southern}"
+        );
     }
 
     #[test]
@@ -259,7 +269,10 @@ mod tests {
         };
         let (a, b) = (pole_at(1.0), pole_at(13.0));
         assert!(a.dot(b) > 0.9999);
-        assert!((elevation(a) - 47.0).abs() < 0.01, "pole elevation equals latitude");
+        assert!(
+            (elevation(a) - 47.0).abs() < 0.01,
+            "pole elevation equals latitude"
+        );
         // The sun stays at the same celestial position over a few hours.
         let sun_at = |hour| {
             let clock = time(hour, 120, 47.0);

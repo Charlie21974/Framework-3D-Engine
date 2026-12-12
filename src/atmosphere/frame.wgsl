@@ -18,8 +18,6 @@ struct AtmosphereFrame {
     moon_illuminance: vec4<f32>,
     // Main (shadow casting) light direction. w: 1 when it is above the horizon.
     light: vec4<f32>,
-    // Main light illuminance at the camera, before exposure. w: unused.
-    light_radiance: vec4<f32>,
     // Main light illuminance at the top of the atmosphere. w: unused.
     light_top: vec4<f32>,
     // Rayleigh scattering per km (rgb) and scale height (km).
@@ -30,7 +28,7 @@ struct AtmosphereFrame {
     ozone: vec4<f32>,
     // Bottom radius, top radius, ozone half width (km), night sky brightness.
     planet: vec4<f32>,
-    // Ground albedo (rgb). w: exposure scale.
+    // Ground albedo (rgb). w: unused.
     ground_albedo: vec4<f32>,
     // Coverage 0..1, density, cloud base altitude (m), layer thickness (m).
     clouds: vec4<f32>,
@@ -40,8 +38,6 @@ struct AtmosphereFrame {
     cloud_shadow_map: vec4<f32>,
     // Fog density per metre, fog height falloff per metre, history weight, frame index.
     fog: vec4<f32>,
-    // Mode (0 procedural, 1 HDRI), panorama rotation (rad), panorama intensity, panorama ready.
-    hdri: vec4<f32>,
     // Cloud target width and height, 1 when clouds are drawn, unused.
     size: vec4<f32>,
 };
@@ -50,6 +46,4 @@ struct AtmosphereLighting {
     // Diffuse sky light as order-2 spherical harmonics, already convolved with the cosine
     // lobe and divided by pi: a white Lambertian surface reflects eval_sh(normal).
     sh: array<vec4<f32>, 9>,
-    // x: exposure, y: horizontal sky illuminance (luminance), z: unused, w: unused.
-    exposure: vec4<f32>,
 };

@@ -331,7 +331,7 @@ static TOOLS: &[Tool] = &[
         None,
         empty,
         Engine(lighting_get),
-        "The directional sun (azimuth, elevation, intensity) and atmosphere (fog density, sky haze, HDR panorama and its rotation)."
+        "Read sun, atmosphere, physical sky, time of day and cloud settings."
     ),
     tool!(
         "lighting_set",
@@ -341,7 +341,7 @@ static TOOLS: &[Tool] = &[
         None,
         lighting_schema,
         Engine(lighting_set),
-        "Change sun and atmosphere fields. Omitted fields keep their value. Ranges match the editor sliders."
+        "Change sun, atmosphere or sky settings. Enable sky.enabled to override the panorama and drive sun direction from local solar time. Omitted fields keep their value."
     ),
     tool!(
         "graphics_get",
@@ -593,6 +593,47 @@ fn component_key_schema() -> Value {
     )
 }
 
+fn sky_schema() -> Value {
+    let range = |min: f32, max: f32| json!({"type":"number","minimum":min,"maximum":max});
+    let time = object(
+        json!({
+        "hour": range(0.,24.),
+        "day_of_year":{"type":"integer","minimum":1,"maximum":365},
+        "latitude":range(-89.,89.),
+        "north":range(-180.,180.),
+        "playing":{"type":"boolean"},
+        "speed":{"type":"number","minimum":-24,"maximum":24,"description":"Simulated hours per second."}
+        }),
+        &[],
+    );
+    let clouds = object(
+        json!({
+        "enabled":{"type":"boolean"},
+        "coverage":range(0.,1.),
+        "density":range(0.,4.),
+        "altitude":range(200.,8000.),
+        "thickness":range(200.,6000.),
+        "wind_direction":range(0.,360.),
+        "wind_speed":range(0.,200.),
+        "shadows":{"type":"boolean"},
+        "quality":{"enum":["Performance","Quality"]}
+        }),
+        &[],
+    );
+    object(
+        json!({
+        "enabled":{"type":"boolean"},
+        "time_of_day":time,
+        "clouds":clouds,
+        "haze":range(0.,10.),
+        "night_sky":range(0.,10.),
+        "fog_density":range(0.,0.2),
+        "fog_falloff":range(0.,2.)
+        }),
+        &[],
+    )
+}
+
 fn lighting_schema() -> Value {
     object(
         json!({
@@ -605,6 +646,7 @@ fn lighting_schema() -> Value {
                 },
                 "additionalProperties": false,
             },
+            "sky":sky_schema(),
             "atmosphere": {
                 "type": "object",
                 "properties": {
@@ -1182,7 +1224,9 @@ fn component_remove(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
 // Lighting and graphics
 
 fn lighting_get(ctx: &mut EngineContext<'_>, _: &Value) -> Outcome {
-    Ok(json!({"sun": to_json(&ctx.scene.sun), "atmosphere": to_json(&ctx.scene.atmosphere)}))
+    Ok(
+        json!({"sun": to_json(&ctx.scene.sun), "atmosphere": to_json(&ctx.scene.atmosphere), "sky": to_json(&ctx.scene.sky)}),
+    )
 }
 
 fn lighting_set(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
@@ -1202,6 +1246,11 @@ fn lighting_set(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
             ctx.effects.push(Effect::AtmosphereChanged);
         }
         ctx.scene.atmosphere = atmosphere;
+    }
+    if let Some(patch) = input.get("sky") {
+        let mut sky = to_json(&ctx.scene.sky);
+        merge_patch(&mut sky, patch);
+        ctx.scene.sky = serde_json::from_value(sky).map_err(|error| format!("sky: {error}"))?;
     }
     lighting_get(ctx, input)
 }

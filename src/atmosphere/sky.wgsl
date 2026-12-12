@@ -1,5 +1,5 @@
-// Full-screen sky: sky-view LUT, sun and moon discs, stars, clouds, or an HDRI sky_panorama.
-// Prefixed by frame.wgsl, common.wgsl, scene_bindings.wgsl (group 0), transmittance.wgsl.
+// Full-screen sky: sky-view LUT, sun and moon discs, stars, clouds.
+// Prefixed by frame.wgsl, common.wgsl, scene_bindings.wgsl (group 1), transmittance.wgsl.
 
 // Radiance of the solar disc per unit top-of-atmosphere illuminance. Lower than physical
 // (about 15000) so a low sun keeps its color through tone mapping.
@@ -52,14 +52,6 @@ fn stars(direction: vec3<f32>) -> vec3<f32> {
 @fragment
 fn sky_fs(input: SkyVertex) -> @location(0) vec4<f32> {
     let direction = screen_direction(input.ndc);
-    let exposure = sky_lighting.exposure.x;
-    if atmosphere.hdri.x > 0.5 {
-        var color = vec3<f32>(0.0);
-        if atmosphere.hdri.w > 0.5 {
-            color = textureSampleLevel(sky_panorama, wrap_sampler, panorama_uv(direction), 0.0).rgb;
-        }
-        return vec4<f32>(min(color * exposure, vec3<f32>(256.0)), 1.0);
-    }
     let r = camera_radius();
     var color = textureSampleLevel(sky_view_lut, wrap_sampler, sky_view_uv(r, direction), 0.0).rgb;
     let origin = vec3<f32>(0.0, r, 0.0);
@@ -92,5 +84,5 @@ fn sky_fs(input: SkyVertex) -> @location(0) vec4<f32> {
             color = color * clouds.a + clouds.rgb;
         }
     }
-    return vec4<f32>(min(color * exposure, vec3<f32>(256.0)), 1.0);
+    return vec4<f32>(min(color, vec3<f32>(256.0)), 1.0);
 }

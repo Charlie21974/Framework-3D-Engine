@@ -634,7 +634,7 @@ Remove a component from an entity.
 
 ## lighting_get
 
-The directional sun (azimuth, elevation, intensity) and atmosphere (fog density, sky haze, HDR panorama and its rotation).
+Read sun, atmosphere, physical sky, time of day and cloud settings.
 
 No input.
 
@@ -653,11 +653,12 @@ No input.
 
 ## lighting_set
 
-Change sun and atmosphere fields. Omitted fields keep their value. Ranges match the editor sliders.
+Change sun, atmosphere or sky settings. Enable sky.enabled to override the panorama and drive sun direction from local solar time. Omitted fields keep their value.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `atmosphere` | object | no |  |
+| `sky` | object | no |  |
 | `sun` | object | no |  |
 
 <details><summary>Input schema</summary>
@@ -689,6 +690,121 @@ Change sun and atmosphere fields. Omitted fields keep their value. Ranges match 
           "type": "number"
         }
       },
+      "type": "object"
+    },
+    "sky": {
+      "additionalProperties": false,
+      "properties": {
+        "clouds": {
+          "additionalProperties": false,
+          "properties": {
+            "altitude": {
+              "maximum": 8000.0,
+              "minimum": 200.0,
+              "type": "number"
+            },
+            "coverage": {
+              "maximum": 1.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "density": {
+              "maximum": 4.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "quality": {
+              "enum": [
+                "Performance",
+                "Quality"
+              ]
+            },
+            "shadows": {
+              "type": "boolean"
+            },
+            "thickness": {
+              "maximum": 6000.0,
+              "minimum": 200.0,
+              "type": "number"
+            },
+            "wind_direction": {
+              "maximum": 360.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "wind_speed": {
+              "maximum": 200.0,
+              "minimum": 0.0,
+              "type": "number"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "fog_density": {
+          "maximum": 0.20000000298023224,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "fog_falloff": {
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "haze": {
+          "maximum": 10.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "night_sky": {
+          "maximum": 10.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "time_of_day": {
+          "additionalProperties": false,
+          "properties": {
+            "day_of_year": {
+              "maximum": 365,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "hour": {
+              "maximum": 24.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "latitude": {
+              "maximum": 89.0,
+              "minimum": -89.0,
+              "type": "number"
+            },
+            "north": {
+              "maximum": 180.0,
+              "minimum": -180.0,
+              "type": "number"
+            },
+            "playing": {
+              "type": "boolean"
+            },
+            "speed": {
+              "description": "Simulated hours per second.",
+              "maximum": 24,
+              "minimum": -24,
+              "type": "number"
+            }
+          },
+          "required": [],
+          "type": "object"
+        }
+      },
+      "required": [],
       "type": "object"
     },
     "sun": {

@@ -152,8 +152,3 @@ fn eval_sh(sh: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
     }
     return max(result, vec3<f32>(0.0));
 }
-
-fn panorama_uv(direction: vec3<f32>) -> vec2<f32> {
-    let theta = atan2(direction.z, direction.x) + atmosphere.hdri.y;
-    return vec2<f32>(theta / TAU + 0.5, acos(clamp(direction.y, -1.0, 1.0)) / PI);
-}
