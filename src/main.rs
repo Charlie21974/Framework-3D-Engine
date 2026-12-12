@@ -2,6 +2,7 @@ mod ai;
 mod animation;
 mod ao;
 mod assets;
+mod atmosphere;
 mod audio;
 mod behaviours;
 mod camera;
@@ -245,6 +246,12 @@ impl FrameworkEngine {
                 }
             }
             app.replace_scene(&cc.egui_ctx, scene, Some(path), assets);
+        }
+        // Capture and benchmark override for reproducible comparisons.
+        if (app.capture.is_some() || app.benchmark.is_some())
+            && std::env::var("FRAMEWORK_PHYSICAL_SKY").as_deref() == Ok("1")
+        {
+            app.scene.sky.enabled = true;
         }
         if let Some((eye, target)) = launch.view {
             app.camera = Camera::look_at(eye, target);
@@ -1084,6 +1091,9 @@ impl eframe::App for FrameworkEngine {
                 geometry: &self.geometry,
                 gpu_sample: self.renderer.gpu_sample(),
                 extensions: vec![
+                    ui::Extension::new("sky", "Sky", |ui, scene, _| {
+                        atmosphere::sky_ui(ui, &mut scene.sky)
+                    }),
                     ui::Extension::new("audio", "Audio Mixer", |ui, _, _| {
                         audio::mixer_ui(ui, &mut self.audio);
                         ui.separator();
@@ -1184,6 +1194,18 @@ impl eframe::App for FrameworkEngine {
             if let Some(parts) = self.skinned.borrow_mut().take() {
                 self.renderer.update_skinned(parts);
             }
+            if self.scene.sky.enabled
+                && self
+                    .scene
+                    .sky
+                    .time_of_day
+                    .advance(interval.map_or(0.0, |time| time.as_secs_f32()))
+                && !self.runtime.is_running()
+            {
+                // A running day cycle is not an edit: keep it out of the next undo step.
+                self.baseline.sky.time_of_day = self.scene.sky.time_of_day;
+            }
+            self.renderer.set_physical_sky(self.scene.sky.enabled);
             self.renderer.render(View {
                 size: render_size(size, scale),
                 native_size: size,

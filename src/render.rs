@@ -75,6 +75,7 @@ struct FrameUniform {
     effects: [f32; 4],
     sun_color: [f32; 4],
     ambient_sh: [[f32; 4]; 9],
+    cloud_shadow_map: [f32; 4],
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -227,6 +228,7 @@ pub struct View<'a> {
 #[derive(Clone, Copy, Debug)]
 #[allow(dead_code)]
 pub struct HookFrame {
+    pub sky: crate::atmosphere::SkySettings,
     pub view_projection: Mat4,
     pub view: Mat4,
     pub projection: Mat4,
@@ -253,6 +255,10 @@ pub trait ViewportHook {
     fn prepare(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _frame: &HookFrame) {}
     /// Sky only. Read immediately after prepare, before this frame's uniform upload.
     fn lighting(&self) -> Option<SkyLighting> {
+        None
+    }
+    /// Optional group 2 sky-view and cloud shadow textures, with shadow centre, extent and enable flag.
+    fn sky_environment(&self) -> Option<(&wgpu::BindGroup, [f32; 4])> {
         None
     }
     /// Forward pass: draw scene-linear radiance (before exposure).
@@ -775,11 +781,16 @@ impl Renderer {
         let sun_settings = view.scene.sun;
         let azimuth = sun_settings.azimuth.to_radians();
         let elevation = sun_settings.elevation.to_radians();
-        let sun = Vec3::new(
-            elevation.cos() * azimuth.cos(),
-            elevation.sin(),
-            elevation.cos() * azimuth.sin(),
-        );
+        let sky = view.scene.sky.sanitized();
+        let sun = if sky.enabled {
+            sky.time_of_day.sun_direction()
+        } else {
+            Vec3::new(
+                elevation.cos() * azimuth.cos(),
+                elevation.sin(),
+                elevation.cos() * azimuth.sin(),
+            )
+        };
         let light_view = shadow::light_view(sun);
         let receivers = self.prepare_candidates(&view, light_view);
 
@@ -863,6 +874,7 @@ impl Renderer {
         let device = &self.state.device;
         let queue = &self.state.queue;
         let hook_frame = HookFrame {
+            sky,
             view_projection: view.view_projection,
             view: camera_view,
             projection,
@@ -919,7 +931,9 @@ impl Renderer {
         } else {
             0
         };
+        let sky_environment = self.sky.as_ref().and_then(|hook| hook.sky_environment());
         let uniforms = FrameUniform {
+            cloud_shadow_map: sky_environment.map_or([0.; 4], |(_, params)| params),
             view_projection: view.view_projection.to_cols_array_2d(),
             inverse_view_projection: view.view_projection.inverse().to_cols_array_2d(),
             light_view_projection: first_cascade.to_cols_array_2d(),
@@ -933,12 +947,23 @@ impl Renderer {
                 0.0,
                 f32::from(shadow_frame.is_some()),
             ],
-            atmosphere: [
-                atmosphere.fog_density,
-                atmosphere.haze,
-                f32::from(panorama),
-                atmosphere.environment_rotation.to_radians(),
-            ],
+            atmosphere: if sky_environment.is_some() {
+                let bottom = crate::atmosphere::model::EARTH_RADIUS_KM;
+                let radius = bottom + (view.eye.y.max(0.) + 2.) * 0.001;
+                [
+                    sky.fog_density,
+                    sky.fog_falloff,
+                    -1.,
+                    std::f32::consts::PI - (bottom / radius).asin(),
+                ]
+            } else {
+                [
+                    atmosphere.fog_density,
+                    atmosphere.haze,
+                    f32::from(panorama),
+                    atmosphere.environment_rotation.to_radians(),
+                ]
+            },
             view: camera_view.to_cols_array_2d(),
             cascades,
             cascade_texels: texels,
@@ -1147,7 +1172,30 @@ impl Renderer {
     fn bind_forward_groups(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_bind_group(0, &self.frame_group, &[]);
         pass.set_bind_group(1, &self.lighting_group, &[]);
-        pass.set_bind_group(2, &self.environment.group, &[]);
+        let environment = self
+            .sky
+            .as_ref()
+            .and_then(|hook| hook.sky_environment())
+            .map_or(&self.environment.group, |(group, _)| group);
+        pass.set_bind_group(2, environment, &[]);
+    }
+
+    pub fn set_physical_sky(&mut self, enabled: bool) {
+        if enabled && self.sky.is_none() {
+            let sky = crate::atmosphere::Atmosphere::new(
+                &self.state.device,
+                self.frame_layout(),
+                self.environment_layout(),
+            );
+            self.set_sky(Some(Box::new(sky)));
+        } else if !enabled
+            && self
+                .sky
+                .as_ref()
+                .is_some_and(|s| s.sky_environment().is_some())
+        {
+            self.set_sky(None);
+        }
     }
 
     /// Returns whether the size-dependent targets were recreated.
@@ -1716,8 +1764,12 @@ mod tests {
 
     #[test]
     fn frame_uniform_matches_the_wgsl_layout() {
-        // 3 mat4 + 4 vec4 prefix, view, 4 cascades, 7 vec4, 9 SH coefficients.
-        assert_eq!(size_of::<FrameUniform>(), 192 + 64 + 64 + 256 + 112 + 144);
+        // 3 mat4 + 4 vec4 prefix, view, 4 cascades, 7 vec4, 9 SH coefficients, cloud
+        // shadow map.
+        assert_eq!(
+            size_of::<FrameUniform>(),
+            192 + 64 + 64 + 256 + 112 + 144 + 16
+        );
         assert_eq!(size_of::<FrameUniform>() % 16, 0);
     }
 

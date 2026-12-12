@@ -11,6 +11,7 @@ struct Frame {
     // x: cascade count, y: softness, z: reserved, w: shadows enabled.
     shadow_options: vec4<f32>,
     // x: fog density, y: haze, z: HDR panorama enabled, w: panorama rotation (radians).
+    // Physical sky (z = -1) uses y for fog falloff and w for horizon zenith angle.
     atmosphere: vec4<f32>,
     view: mat4x4<f32>,
     cascades: array<mat4x4<f32>, 4>,
@@ -30,6 +31,7 @@ struct Frame {
     sun_color: vec4<f32>,
     // Ambient irradiance / pi as order-2 spherical harmonics (rgb per coefficient).
     ambient_sh: array<vec4<f32>, 9>,
+    cloud_shadow_map: vec4<f32>,
 };
 
 struct Vertex {
@@ -304,10 +306,29 @@ fn sky_radiance(direction: vec3<f32>, blur: f32) -> vec3<f32> {
     return tint * (0.65 + 0.35 * rayleigh) + horizon * airlight + forward;
 }
 
+// Group 2 switches from the panorama to sky-view and cloud-shadow LUTs.
+fn physical_haze(direction: vec3<f32>) -> vec3<f32> {
+    let ray = normalize(vec3<f32>(direction.x, max(direction.y, 0.04), direction.z));
+    let theta = acos(clamp(ray.y, 0.0, 1.0));
+    let uv = vec2<f32>(fract(atan2(ray.z, ray.x) / 6.2831853 + 1.0),
+        (1.0 - sqrt(max(1.0 - theta / frame.atmosphere.w, 0.0))) * 0.5);
+    return mix(textureSampleLevel(photo_sky, photo_sampler, uv, 0.0).rgb, ambient_sh(ray), 0.35);
+}
+
+fn cloud_visibility(position: vec3<f32>) -> f32 {
+    let map = frame.cloud_shadow_map;
+    if map.w < 0.5 {
+        return 1.0;
+    }
+    let uv = (position.xz - map.xy) / map.z + 0.5;
+    return textureSampleLevel(specular_map, photo_sampler, clamp(uv, vec2<f32>(0.002), vec2<f32>(0.998)), 0.0).r;
+}
+
 fn transmittance(distance: f32, eye_y: f32, surface_y: f32) -> f32 {
     // Integral of exponential height density along the eye-to-surface segment.
-    let eye_log_density = clamp(-0.21 * (eye_y + 0.8), -9.0, 1.5);
-    let surface_log_density = clamp(-0.21 * (surface_y + 0.8), -9.0, 1.5);
+    let falloff = select(0.21, frame.atmosphere.y, frame.atmosphere.z < 0.0);
+    let eye_log_density = clamp(-falloff * (eye_y + 0.8), -9.0, 1.5);
+    let surface_log_density = clamp(-falloff * (surface_y + 0.8), -9.0, 1.5);
     let eye_density = exp(eye_log_density);
     let gradient = surface_log_density - eye_log_density;
     var average_density = eye_density;
@@ -432,7 +453,7 @@ fn mesh_fs(input: Surface) -> @location(0) vec4<f32> {
             input.position, geometry_normal, max(dot(geometry_normal, light), 0.0), input.clip.xy,
         );
         direct = (diffuse + reflectance * distribution * visibility) * cos_light
-            * sun_color() * frame.sun.w * shadowed * contact;
+            * sun_color() * frame.sun.w * shadowed * contact * cloud_visibility(input.position);
     }
 
     // Lagarde & de Rousiers 2014 specular occlusion derived from ambient occlusion.
@@ -455,6 +476,9 @@ fn mesh_fs(input: Surface) -> @location(0) vec4<f32> {
     var haze = sky_radiance(-view, 0.45);
     if frame.atmosphere.z > 0.5 {
         haze = min(panorama(-view, 7.0) * 0.50 + vec3<f32>(0.025, 0.03, 0.035), vec3<f32>(0.35));
+    }
+    if frame.atmosphere.z < 0.0 {
+        haze = physical_haze(-view);
     }
     let shaded = mix(haze, direct + indirect, transmission) + selection;
     return vec4<f32>(clamp(shaded, vec3<f32>(0.0), vec3<f32>(256.0)), 1.0);
