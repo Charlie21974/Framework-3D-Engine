@@ -1,3 +1,4 @@
+mod ai;
 mod asset_browser;
 mod assets;
 mod behaviours;
@@ -82,6 +83,8 @@ struct FrameworkEngine {
     /// The editor camera from before Play, restored on Stop.
     play_camera: Option<Camera>,
     last_tick: Option<Instant>,
+    /// The live AI bridge and the AI panel's state.
+    ai: ai::Live,
 }
 
 impl FrameworkEngine {
@@ -139,6 +142,10 @@ impl FrameworkEngine {
             input: Input::default(),
             play_camera: None,
             last_tick: None,
+            ai: ai::Live::start(
+                &cc.egui_ctx,
+                launch.capture.is_none() && !launch.benchmark,
+            ),
         };
         app.baseline = app.scene.clone();
         let default_scene = !launch.benchmark
@@ -252,6 +259,61 @@ impl FrameworkEngine {
         self.runtime.update(world, dt);
         if let Some(message) = self.runtime.take_log().pop() {
             self.project.notice = Some((message, false));
+        }
+    }
+
+    /// Apply AI tool calls from the live bridge on the UI thread. Scene edits are recorded
+    /// in History as "AI: <tool>" by the tool layer.
+    fn serve_ai(&mut self, egui_ctx: &egui::Context) {
+        for call in self.ai.take_calls() {
+            let renderer = &self.renderer;
+            let mut capture = || renderer.read_display();
+            let supports = |asset: &Asset| renderer.supports_asset(asset);
+            let mut context = ai::EngineContext {
+                scene: &mut self.scene,
+                assets: &mut self.project.assets,
+                history: &mut self.history,
+                baseline: &mut self.baseline,
+                graphics: Some(&mut self.graphics),
+                runtime: &mut self.runtime,
+                geometry: &self.geometry,
+                camera: &mut self.camera,
+                play_camera: &mut self.play_camera,
+                scene_path: &mut self.project.path,
+                dirty: &mut self.project.dirty,
+                root: self.ai.root.clone(),
+                live: true,
+                capture: Some(&mut capture),
+                asset_check: Some(&supports),
+                effects: Vec::new(),
+                authorized: false,
+            };
+            self.ai.serve(&mut context, call);
+            let effects = std::mem::take(&mut context.effects);
+            for effect in effects {
+                match effect {
+                    ai::Effect::SceneReplaced => {
+                        let scene = std::mem::replace(&mut self.scene, Scene::empty());
+                        let assets = std::mem::take(&mut self.project.assets);
+                        let path = self.project.path.take();
+                        self.replace_scene(egui_ctx, scene, path, assets);
+                    }
+                    ai::Effect::PlayStarted => self.last_tick = None,
+                    ai::Effect::AtmosphereChanged => {
+                        if self.scene.atmosphere.environment
+                            && let Err(error) = self.load_environment()
+                        {
+                            self.project.error(format!("Panorama unavailable: {error}"));
+                        }
+                    }
+                }
+            }
+            if self
+                .selection
+                .is_some_and(|id| self.scene.entity(id).is_none())
+            {
+                self.selection = None;
+            }
         }
     }
 
@@ -736,6 +798,7 @@ impl eframe::App for FrameworkEngine {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let now = Instant::now();
         self.receive_import();
+        self.serve_ai(ctx);
         let metrics = self.frames.metrics(
             self.renderer.adapter_name(),
             self.renderer.stats(),
@@ -1035,6 +1098,9 @@ fn window_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
+    if let Some(code) = ai::cli::run(std::env::args().skip(1)) {
+        std::process::exit(code);
+    }
     let Some(launch) = Launch::parse(std::env::args().skip(1)) else {
         eprintln!("{}", launch::USAGE);
         std::process::exit(2);
