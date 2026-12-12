@@ -30,6 +30,7 @@ pub struct ComponentInfo {
 /// `pub const COMPONENTS: &[ComponentInfo]` from its own module and adds one line here.
 static GROUPS: &[&[ComponentInfo]] = &[
     crate::behaviours::COMPONENTS,
+    crate::animation::system::COMPONENTS,
     crate::physics::COMPONENTS,
     crate::audio::COMPONENTS,
     crate::scripting::COMPONENTS,

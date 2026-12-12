@@ -21,6 +21,27 @@ Default data:
 }
 ```
 
+## Animator (`animator`)
+
+Attach to a placed glTF model root. Set model to its source file and clip to a clip or base state name (empty uses the controller default or first clip).
+
+Default data:
+
+```json
+{
+  "clip": "",
+  "controller": {
+    "layers": [],
+    "markers": [],
+    "parameters": {},
+    "root_motion": null
+  },
+  "model": "assets/characters/quaternius-robot/RobotExpressive.glb",
+  "parameters": {},
+  "speed": 1.0
+}
+```
+
 ## Rigid body (`rigidbody`)
 
 Simulates the object with physics while playing. Dynamic bodies fall and collide, kinematic bodies follow their transform and push dynamic ones, and fixed bodies never move. Needs a collider on itself or a child.

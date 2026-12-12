@@ -1,0 +1,9 @@
+{
+  "walk": [
+    { "time": 0.0, "name": "footstep_right" },
+    { "time": 0.317, "name": "footstep_left" }
+  ],
+  "jump": [
+    { "time": 0.0, "name": "jump_takeoff" }
+  ]
+}

@@ -1,4 +1,5 @@
 mod ai;
+mod animation;
 mod ao;
 mod assets;
 mod audio;
@@ -98,6 +99,7 @@ struct FrameworkEngine {
     home_camera: Camera,
     selection: Option<u32>,
     renderer: Renderer,
+    skinned: animation::system::SharedOutput,
     viewport: TextureId,
     frames: FrameHistory,
     benchmark: Option<Benchmark>,
@@ -163,6 +165,7 @@ impl FrameworkEngine {
             selected: None,
             settings: launch.settings,
         });
+        let animation = animation::system::Animation::default();
         let mut app = Self {
             editor: Editor::new(
                 &cc.egui_ctx,
@@ -180,6 +183,7 @@ impl FrameworkEngine {
             camera,
             home_camera: camera,
             selection: None,
+            skinned: animation.output(),
             renderer,
             viewport,
             frames: FrameHistory::default(),
@@ -199,7 +203,7 @@ impl FrameworkEngine {
             captured_frames: 0,
             history: History::default(),
             baseline: Scene::empty(),
-            runtime: builtin_runtime(&audio, &script_root),
+            runtime: runtime_with_animation(&audio, &script_root, animation),
             input: Input::default(),
             play_camera: None,
             last_tick: None,
@@ -1177,6 +1181,9 @@ impl eframe::App for FrameworkEngine {
                 self.project.error(format!("Could not load sky: {error}"));
                 self.scene.atmosphere.environment = false;
             }
+            if let Some(parts) = self.skinned.borrow_mut().take() {
+                self.renderer.update_skinned(parts);
+            }
             self.renderer.render(View {
                 size: render_size(size, scale),
                 native_size: size,
@@ -1289,6 +1296,14 @@ impl FrameworkEngine {
 
 /// The play-mode runtime with every gameplay system, in update order.
 fn builtin_runtime(audio: &audio::AudioMixer, script_root: &scripting::ScriptRoot) -> Runtime {
+    runtime_with_animation(audio, script_root, animation::system::Animation::default())
+}
+
+fn runtime_with_animation(
+    audio: &audio::AudioMixer,
+    script_root: &scripting::ScriptRoot,
+    animation: animation::system::Animation,
+) -> Runtime {
     let (script_events, scripts) = scripting::systems(script_root);
     let mut runtime = Runtime::default();
     // First, so scripts can tell this frame's events from the previous frame's.
@@ -1296,6 +1311,7 @@ fn builtin_runtime(audio: &audio::AudioMixer, script_root: &scripting::ScriptRoo
     runtime.register(Box::new(behaviours::Behaviours));
     // Scripts send requests that physics and audio handle in the same frame.
     runtime.register(Box::new(scripts));
+    runtime.register(Box::new(animation));
     runtime.register(Box::new(physics::Physics::default()));
     // Last, so it sees the PlaySound requests other systems made this frame.
     runtime.register(Box::new(audio::AudioSystem::new(audio.engine())));
