@@ -17,6 +17,7 @@ mod graphics;
 mod history;
 mod launch;
 mod library;
+mod lod;
 mod material_graph;
 mod performance;
 mod physics;
@@ -1778,7 +1779,13 @@ fn main() -> eframe::Result {
         let defaults = Arc::clone(&setup.device_descriptor);
         setup.device_descriptor = Arc::new(move |adapter| {
             let mut descriptor = defaults(adapter);
-            descriptor.required_features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+            // Optional features: GPU timers, and BC texture compression where the adapter has it
+            // (uncompressed RGBA8 is the fallback). Indirect multi-draw for GPU-driven culling.
+            descriptor.required_features |= adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::TEXTURE_COMPRESSION_BC
+                    | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
+                    | wgpu::Features::INDIRECT_FIRST_INSTANCE);
             descriptor
         });
     }
