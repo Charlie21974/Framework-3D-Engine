@@ -107,7 +107,7 @@ fn registry_workflow() {
     assert_eq!(call!("file_save", {})["entities"], 2);
     call!("file_new", {});
     reject!("file_save_as",{"path":"scenes/rig.fw3d"});
-    assert_eq!(call!("graphics_get", {})["settings"]["aa"], "Hybrid");
+    assert_eq!(call!("graphics_get", {})["settings"]["aa"], "Taa");
     reject!("graphics_set",{"shadows":false});
     ctx.graphics = Some(&mut settings);
     ctx.live = true;

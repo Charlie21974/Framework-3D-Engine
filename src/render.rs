@@ -11,6 +11,7 @@ use wgpu::util::DeviceExt;
 mod cull;
 mod graph;
 mod skinned;
+mod taa;
 
 use crate::{
     ao::{ScreenFrame, ScreenSpace},
@@ -427,6 +428,7 @@ pub struct Renderer {
     multisample: Option<Pipelines>,
     screen_space: ScreenSpace,
     post: PostProcess,
+    temporal: taa::Temporal,
     meshes: Vec<GpuMesh>,
     mesh_indices: HashMap<MeshKind, usize>,
     skinned: HashMap<u32, usize>,
@@ -667,6 +669,7 @@ impl Renderer {
         let single_sample = pipelines(1);
         let multisample = msaa.then(|| pipelines(4));
         let post = PostProcess::new(device);
+        let temporal = taa::Temporal::new(device);
 
         let default_maps = SurfaceMaps::default();
         let defaults = surfaces.material(device, &state.queue, &default_maps);
@@ -726,6 +729,7 @@ impl Renderer {
             multisample,
             screen_space,
             post,
+            temporal,
             meshes,
             mesh_indices,
             skinned: HashMap::new(),
@@ -814,6 +818,7 @@ impl Renderer {
         self.surfaces.clear();
         self.shadow_range = StableRange::default();
         self.post.reset_history();
+        self.temporal.reset();
     }
 
     /// Loads an equirectangular HDR panorama for the backdrop and image-based lighting.
@@ -920,7 +925,10 @@ impl Renderer {
             .ok_or_else(|| "The capture buffer has an unexpected size.".to_string())
     }
 
-    pub fn render(&mut self, view: View<'_>) -> egui::TextureId {
+    pub fn render(&mut self, mut view: View<'_>) -> egui::TextureId {
+        if self.temporal.debug == taa::DebugView::Fxaa {
+            view.settings.aa = crate::graphics::AntiAliasing::Fxaa;
+        }
         self.surfaces
             .poll(&self.state.device, &self.state.queue, |old, new| {
                 for mesh in &mut self.meshes {
@@ -936,7 +944,8 @@ impl Renderer {
             .map_or((None, None), |timer| timer.begin_frame(&self.state.device));
         self.gpu_time = gpu_sample.or(self.gpu_time);
         self.gpu_sample = gpu_sample;
-        let sample_count = if settings.aa.msaa() && self.multisample.is_some() {
+        let temporal = self.temporal.enabled(settings.aa);
+        let sample_count = if !temporal && settings.aa.msaa() && self.multisample.is_some() {
             4
         } else {
             1
@@ -948,7 +957,15 @@ impl Renderer {
         let camera_view = camera.map_or(Mat4::IDENTITY, |camera| {
             Mat4::look_to_rh(camera.eye, camera.forward, camera.up)
         });
-        let projection = view.view_projection * camera_view.inverse();
+        let frame = self.temporal.prepare(
+            &self.state.device,
+            &self.state.queue,
+            self.targets.as_ref().unwrap(),
+            &view,
+            resized,
+        );
+        let render_vp = frame.jittered(size);
+        let projection = render_vp * camera_view.inverse();
         let sun_settings = view.scene.sun;
         let azimuth = sun_settings.azimuth.to_radians();
         let elevation = sun_settings.elevation.to_radians();
@@ -1041,9 +1058,14 @@ impl Renderer {
             ) {
                 self.lighting_dirty = true;
             }
-            let hdr = targets.hdr.clone();
-            self.post
-                .prepare_targets(&self.state.device, &hdr, size, settings.bloom_mips, resized);
+            let hdr = self.temporal.output().unwrap_or(&targets.hdr);
+            self.post.prepare_targets(
+                &self.state.device,
+                hdr,
+                size,
+                settings.bloom_mips,
+                resized || frame.source_changed,
+            );
         }
 
         if self.lighting_dirty {
@@ -1065,7 +1087,7 @@ impl Renderer {
         let queue = &self.state.queue;
         let hook_frame = HookFrame {
             sky,
-            view_projection: view.view_projection,
+            view_projection: render_vp,
             view: camera_view,
             projection,
             eye: view.eye,
@@ -1124,8 +1146,8 @@ impl Renderer {
         let sky_environment = self.sky.as_ref().and_then(|hook| hook.sky_environment());
         let uniforms = FrameUniform {
             cloud_shadow_map: sky_environment.map_or([0.; 4], |(_, params)| params),
-            view_projection: view.view_projection.to_cols_array_2d(),
-            inverse_view_projection: view.view_projection.inverse().to_cols_array_2d(),
+            view_projection: render_vp.to_cols_array_2d(),
+            inverse_view_projection: render_vp.inverse().to_cols_array_2d(),
             light_view_projection: first_cascade.to_cols_array_2d(),
             eye: view.eye.extend(0.0).to_array(),
             sun: sun.extend(sun_settings.intensity).to_array(),
@@ -1255,7 +1277,7 @@ impl Renderer {
                     .as_ref()
                     .map_or(&[], |frame| frame.cascades.as_slice()),
                 scene: view.scene,
-                view_projection: view.view_projection,
+                view_projection: render_vp,
                 eye: view.eye,
                 frame: &view.vegetation,
             },
@@ -1384,7 +1406,11 @@ impl Renderer {
                         } else {
                             wgpu::LoadOp::Clear(1.0)
                         },
-                        store: wgpu::StoreOp::Discard,
+                        store: if temporal {
+                            wgpu::StoreOp::Store
+                        } else {
+                            wgpu::StoreOp::Discard
+                        },
                     }),
                     stencil_ops: None,
                 }),
@@ -1413,8 +1439,12 @@ impl Renderer {
             }
         }
 
-        self.post
+        self.temporal
             .encode(&mut encoder, &mut stamps, &targets.display);
+        if self.temporal.debug != taa::DebugView::Motion {
+            self.post
+                .encode(&mut encoder, &mut stamps, &targets.display);
+        }
 
         let timing = stamps
             .zip(self.timer.as_ref())
