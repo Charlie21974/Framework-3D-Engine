@@ -36,10 +36,10 @@ Framework is an engine for third-person open-world games set in lush nature with
 | 2 | Animated character (locomotion blending, foot placement); generic upscaler framework and FSR upscaling (Native AA, Quality, Balanced, Performance); standalone game export with save/load | Animation preview; export wizard; graphics settings and performance overlay | ~9 |
 | 3 | FSR frame generation with the UI excluded from interpolation and even frame pacing; Anti-Lag 2, FPS limiter | Covered by the inspector and settings | ~5 |
 | 4 | Time of day and weather; volumetric fog and god rays; colour grading by biome and time; probe global illumination; rivers and lakes; GPU particles; plant LOD by on-screen size and grass occlusion | Time-of-day and weather timeline; grading editor with split view; spline tool for rivers; particle curve editor | ~20 |
-| 5 | Graph runtime with behaviour trees and Blueprint-style event graphs (Rhai custom nodes); navmesh with crowd avoidance; perception; animation state machine; spawning rules with agent LOD; editable template graphs | Node canvas with search and live debugging; behaviour tree view; state machine editor | ~18 |
-| 6 | World streaming and large terrain with a floating origin; tree impostors; biome rules; road splines; gameplay framework (interaction, inventory data, quest/dialogue runtime, save games) | World map with streaming cells; biome painter; HUD widget editor; quest/dialogue graph; in-game settings menu template | ~24 |
+| 5 | Graph runtime with behaviour trees and Blueprint-style event graphs (Rhai custom nodes); navmesh with crowd avoidance; perception; animation state machine; spawning rules with agent LOD; editable template graphs; **physical motion:** ragdolls on Rapier joints, blending between animation and physics (hit reactions, stumbles, partial ragdoll), spring bones for hair, tails and accessories, simulated cloth for capes and clothing | Node canvas with search and live debugging; behaviour tree view; state machine editor; ragdoll setup (body shapes and joint limits on the skeleton) | ~23 |
+| 6 | World streaming and large terrain with a floating origin; tree impostors; biome rules; road splines; gameplay framework (interaction, inventory data, quest/dialogue runtime, save games); **cutscenes:** sequencer runtime with camera, animation, audio, event and time-of-day tracks, cinematic camera (depth of field, focus pulls, letterbox, rails), skippable playback triggered from event graphs | World map with streaming cells; biome painter; HUD widget editor; quest/dialogue graph; in-game settings menu template; sequencer timeline editor with viewport camera keyframing | ~28 |
 
-Total: about 70 tasks plus about 15 fix-up rounds, an estimated 8–11 hours of working time over 3–5 sessions.
+Total: about 80 tasks plus about 16 fix-up rounds, an estimated 9–12 hours of working time over 4–5 sessions.
 
 **Milestone after Wave 3:** a playable, exportable nature scene with FSR and frame generation.
 
@@ -51,4 +51,4 @@ Total: about 70 tasks plus about 15 fix-up rounds, an estimated 8–11 hours of 
 ## Out of scope for now
 
 - **DLSS:** deferred. The upscaler interface stays generic so DLSS or XeSS can be added later.
-- **Not planned:** multiplayer, consoles and mobile, hardware ray tracing, cinematic sequencer, cloth and hair simulation, ragdolls, destruction, vehicles, deformable snow and mud, localisation, VR.
+- **Not planned:** multiplayer, consoles and mobile, hardware ray tracing, facial animation and lip sync, strand-based hair, destruction, vehicles, deformable snow and mud, localisation, VR.
