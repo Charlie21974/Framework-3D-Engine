@@ -25,6 +25,9 @@ rhai = { version = "1.27", features = ["serde", "debugging"] }
 egui_dock = { version = "0.18", features = ["serde"] }
 intel_tex_2 = "0.5.0"
 
+[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+egui-winit = { version = "0.33.3", default-features = false }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 libloading = "0.8"
 ash = "0.38"
