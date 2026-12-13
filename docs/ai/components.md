@@ -36,7 +36,7 @@ Default data:
     "parameters": {},
     "root_motion": null
   },
-  "model": "assets/characters/quaternius-robot/RobotExpressive.glb",
+  "model": "",
   "parameters": {},
   "speed": 1.0
 }

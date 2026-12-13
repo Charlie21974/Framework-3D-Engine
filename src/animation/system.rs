@@ -43,6 +43,7 @@ pub const DEFAULT_MODEL: &str = "assets/characters/quaternius-robot/RobotExpress
 #[serde(default, deny_unknown_fields)]
 pub struct Animator {
     /// A .glb or .gltf file, absolute or relative to the working folder or the engine folder.
+    /// Empty: use the model this entity was placed from (its Asset Library character).
     pub model: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub libraries: Vec<String>,
@@ -59,7 +60,7 @@ pub struct Animator {
 impl Default for Animator {
     fn default() -> Self {
         Self {
-            model: DEFAULT_MODEL.into(),
+            model: String::new(),
             libraries: Vec::new(),
             clip: String::new(),
             locomotion: Config::default(),
@@ -72,9 +73,6 @@ impl Default for Animator {
 
 impl Animator {
     fn checked(self) -> Result<Self, String> {
-        if self.model.trim().is_empty() {
-            return Err("model must name a .glb or .gltf file".into());
-        }
         if !self.speed.is_finite() || self.speed < 0.0 {
             return Err("speed must be finite and nonnegative".into());
         }
@@ -123,7 +121,10 @@ fn animator_inspector(ui: &mut Ui, value: &mut Value) -> bool {
     let before = animator.clone();
     ui.horizontal(|ui| {
         ui.label("Model");
-        ui.text_edit_singleline(&mut animator.model);
+        ui.add(
+            egui::TextEdit::singleline(&mut animator.model)
+                .hint_text("This entity's model (automatic)"),
+        );
     });
     egui::ComboBox::from_label("Clip or state")
         .selected_text(if animator.clip.is_empty() {
@@ -266,6 +267,32 @@ struct Binding {
     original: Arc<Mesh>,
     mesh: Arc<Mesh>,
 }
+
+/// The Asset Library model file this entity (or its imported parts) was placed from, as a
+/// library-relative path that `Animation::resolve` finds through the installed library.
+pub fn entity_model(
+    scene: &crate::scene::Scene,
+    assets: &[crate::assets::Asset],
+    id: u32,
+) -> Option<String> {
+    let library = crate::library::installed()?;
+    scene
+        .entities
+        .iter()
+        .filter(|e| e.id == id || e.parent == Some(id))
+        .find_map(|e| match e.mesh {
+            Some(MeshKind::Imported { asset, .. }) => {
+                let source = assets.iter().find(|a| a.id == asset)?.source.as_ref()?;
+                let entry = library.entry(&source.id)?;
+                entry.files.get(&source.resolution)?.model.clone()
+            }
+            _ => None,
+        })
+}
+
+/// An animator bound to an entity: the animator actually used, its model, the bound parts
+/// and a note when the configured Model was replaced by the entity's own.
+type Bound = (Animator, Arc<CharacterModel>, Vec<Binding>, Option<String>);
 
 // Both glTF loaders visit nodes parent-first and emit triangles in primitive order.
 // The static importer reverses winding under mirrored transforms.
@@ -450,6 +477,42 @@ impl Animation {
         candidate
     }
 
+    /// Load the animator's model and bind it to the entity's imported parts. An empty Model,
+    /// or one whose meshes do not match the entity, falls back to the Asset Library model the
+    /// entity was placed from. Returns the animator with the model actually used, and a note
+    /// when a mismatched Model was replaced.
+    fn bind(
+        &mut self,
+        scene: &crate::scene::Scene,
+        assets: &[crate::assets::Asset],
+        id: u32,
+        mut animator: Animator,
+    ) -> Result<Bound, String> {
+        let own = entity_model(scene, assets, id);
+        if animator.model.trim().is_empty() {
+            animator.model = own.clone().ok_or(
+                "Model is empty and this entity was not placed from the Asset Library: set Model to its .glb or .gltf file",
+            )?;
+        }
+        let first = self
+            .model(&animator)
+            .and_then(|model| Ok((bind_parts(scene, assets, id, &model)?, model)));
+        match (first, own) {
+            (Ok((parts, model)), _) => Ok((animator, model, parts, None)),
+            (Err(error), Some(own)) if own != animator.model => {
+                let note = format!(
+                    "Model {} does not match this character ({error}); using its own model {own}",
+                    animator.model
+                );
+                animator.model = own;
+                let model = self.model(&animator)?;
+                let parts = bind_parts(scene, assets, id, &model)?;
+                Ok((animator, model, parts, Some(note)))
+            }
+            (Err(error), _) => Err(error),
+        }
+    }
+
     pub(super) fn model(&mut self, animator: &Animator) -> Result<Arc<CharacterModel>, String> {
         let path = self.resolve(&animator.model, None);
         let libraries: Vec<_> = animator
@@ -503,8 +566,7 @@ impl Animation {
             .and_then(|e| e.component::<Animator>(ANIMATOR))
             .ok_or("the entity has no animator")??
             .checked()?;
-        let model = self.model(&animator)?;
-        let parts = bind_parts(scene, assets, id, &model)?;
+        let (animator, model, parts, _) = self.bind(scene, assets, id, animator)?;
         let locomotion = Locomotion::new(&model, &animator.locomotion);
         // Embedded clips come first, then library clips in library order (see `model`).
         let embedded = if animator.libraries.is_empty() {
@@ -651,9 +713,11 @@ impl System for Animation {
             })
             .collect();
         for (id, name, data) in animated {
+            let mut note = None;
             let built = data.and_then(Animator::checked).and_then(|animator| {
-                let model = self.model(&animator)?;
-                let parts = bind_parts(frame.scene, frame.assets, id, &model)?;
+                let (animator, model, parts, fallback) =
+                    self.bind(frame.scene, frame.assets, id, animator)?;
+                note = fallback;
                 let mut controller = Controller::new(model, &animator.controller)?;
                 if !animator.clip.is_empty() {
                     controller.play(&animator.clip, 0.0)?;
@@ -681,6 +745,9 @@ impl System for Animation {
                     batch: Vec::new(),
                 })
             });
+            if let Some(note) = note {
+                frame.log.push(format!("Animator on {name}: {note}"));
+            }
             match built {
                 Ok(instance) => {
                     self.instances.insert(id, instance);
@@ -844,7 +911,6 @@ mod tests {
             .insert(ANIMATOR.into(), animator_default());
         assert!(components::validate(&entity).is_ok());
         for bad in [
-            json!({"model": ""}),
             json!({"libraries":[" "]}),
             json!({"speed": "fast"}),
             json!({"locomotion":{"walk_stride":0.0}}),
@@ -865,7 +931,7 @@ mod tests {
         scene
             .entity_mut(id)
             .unwrap()
-            .set_component(ANIMATOR, &json!({}))
+            .set_component(ANIMATOR, &json!({"model": DEFAULT_MODEL}))
             .unwrap();
         let before = scene.clone();
         let mut preview = Animation::default()
@@ -900,7 +966,7 @@ mod tests {
             scene
                 .entity_mut(id)
                 .unwrap()
-                .set_component(ANIMATOR, &json!({"clip":"Dance","speed":speed}))
+                .set_component(ANIMATOR, &json!({"model": DEFAULT_MODEL, "clip":"Dance","speed":speed}))
                 .unwrap();
         }
         let run = |force_serial| {
@@ -955,7 +1021,7 @@ mod tests {
         scene
             .entity_mut(id)
             .unwrap()
-            .set_component(ANIMATOR, &json!({"clip":"Dance"}))
+            .set_component(ANIMATOR, &json!({"model": DEFAULT_MODEL, "clip":"Dance"}))
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("robot.fw3d");
