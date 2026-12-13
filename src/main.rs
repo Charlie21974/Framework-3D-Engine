@@ -112,6 +112,7 @@ struct FrameworkEngine {
     selection: Option<u32>,
     renderer: Renderer,
     skinned: animation::system::SharedOutput,
+    anim_panel: ui::anim_preview::AnimationPanel,
     viewport: TextureId,
     frames: FrameHistory,
     benchmark: Option<Benchmark>,
@@ -239,6 +240,7 @@ impl FrameworkEngine {
             home_camera: camera,
             selection: None,
             skinned,
+            anim_panel: Default::default(),
             renderer,
             viewport,
             frames: FrameHistory::default(),
@@ -1398,6 +1400,15 @@ impl FrameworkEngine {
                                 .ui(ui, &self.script_root.get(), scene, selected)
                         },
                     ),
+                    ui::Extension::new("animation", "Animation", |ui, scene, selected| {
+                        let env = ui::anim_preview::Env {
+                            assets: &self.project.assets,
+                            root: &self.script_root,
+                            output: &self.skinned,
+                            playing: self.runtime.is_running(),
+                        };
+                        self.anim_panel.ui(ui, scene, selected, &env)
+                    }),
                     ui::Extension::new("ai", "AI Operations", |ui, _, _| {
                         // The panel only reports; AI edits reach the scene through History.
                         ai::ai_ui(ui, &mut self.ai.panel);
@@ -1406,6 +1417,8 @@ impl FrameworkEngine {
                 ],
             },
         );
+        // A hidden or closed Animation tab never runs its closure: drop its preview here.
+        self.anim_panel.end_frame(&self.skinned);
         // opt/threads: UI timing
         performance::begin_frame(ui_start.elapsed());
         if !self.runtime.is_running() {
