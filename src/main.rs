@@ -45,7 +45,7 @@ use std::{
     time::Instant,
 };
 
-use eframe::egui::{self, Key, PointerButton, TextureId};
+use eframe::egui::{self, PointerButton, TextureId};
 use glam::{Vec2, Vec3};
 
 use crate::{
@@ -1126,44 +1126,13 @@ impl FrameworkEngine {
     }
 
     fn navigate(&mut self, ctx: &egui::Context, viewport: &editor::Viewport, aspect: f32) {
-        let focused = ctx.memory(|memory| memory.focused());
-        let has_keyboard = focused.is_none_or(|id| egui::TextEdit::load_state(ctx, id).is_none());
-        if viewport.reset || (has_keyboard && ctx.input(|input| input.key_pressed(Key::Home))) {
+        // Home, F, W/E/R, Ctrl+P and the edit shortcuts live in the editor's command registry
+        // (src/ui/commands.rs); they arrive here as `viewport.reset`, `viewport.focus`,
+        // `viewport.play` and `viewport.command`.
+        if viewport.reset {
             self.camera = self.home_camera;
         }
-        if has_keyboard
-            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::P))
-        {
-            if self.runtime.is_running() {
-                self.stop_play();
-            } else {
-                self.play_command(PlayCommand::Play);
-            }
-        }
-        // Gameplay owns the keyboard while playing.
-        if has_keyboard && !self.runtime.is_running() && self.stroke.is_none() {
-            ctx.input(|input| {
-                if input.modifiers.is_none() {
-                    for (key, mode) in [
-                        (Key::W, Mode::Translate),
-                        (Key::E, Mode::Rotate),
-                        (Key::R, Mode::Scale),
-                    ] {
-                        if input.key_pressed(key) {
-                            self.gizmo_mode = mode;
-                        }
-                    }
-                }
-            });
-            match edit_shortcut(ctx) {
-                Some(EditShortcut::Undo) => self.undo(false),
-                Some(EditShortcut::Redo) => self.undo(true),
-                Some(EditShortcut::Delete) => self.delete_selection(),
-                Some(EditShortcut::Duplicate) => self.duplicate_selection(),
-                None => {}
-            }
-        }
-        if viewport.focus || (has_keyboard && ctx.input(|input| input.key_pressed(Key::F))) {
+        if viewport.focus {
             self.frame_selection(aspect);
         }
         // The Viewport tab can be hidden behind another tab in its group.
@@ -1316,6 +1285,8 @@ impl eframe::App for FrameworkEngine {
                 assets: &self.project.assets,
                 dirty: self.project.dirty,
                 importing: self.project.importing(),
+                // A terrain brush stroke in progress also silences shortcuts until it commits.
+                modal_open: self.project.pending.is_some() || self.stroke.is_some(),
                 graphics: &mut self.graphics,
                 has_environment,
                 camera: &self.camera,
@@ -1410,7 +1381,7 @@ impl eframe::App for FrameworkEngine {
             .response
             .as_ref()
             .map_or(egui::Rect::NOTHING, |response| response.rect);
-        let action = viewport.action.or_else(|| keyboard_action(ctx));
+        let action = viewport.action;
         let modal_open = self.project.pending.is_some();
         let size = if let Some(capture) = &self.capture {
             Some(capture.size)
@@ -1710,55 +1681,6 @@ fn sample_input(ctx: &egui::Context) -> Input {
     })
 }
 
-enum EditShortcut {
-    Undo,
-    Redo,
-    Delete,
-    Duplicate,
-}
-
-fn edit_shortcut(ctx: &egui::Context) -> Option<EditShortcut> {
-    ctx.input_mut(|input| {
-        let command = egui::Modifiers::COMMAND;
-        // Check the Shift variant first: shortcut matching ignores extra Shift.
-        for (modifiers, key, shortcut) in [
-            (
-                command.plus(egui::Modifiers::SHIFT),
-                Key::Z,
-                EditShortcut::Redo,
-            ),
-            (command, Key::Z, EditShortcut::Undo),
-            (command, Key::Y, EditShortcut::Redo),
-            (command, Key::D, EditShortcut::Duplicate),
-            (egui::Modifiers::NONE, Key::Delete, EditShortcut::Delete),
-        ] {
-            if input.consume_key(modifiers, key) {
-                return Some(shortcut);
-            }
-        }
-        None
-    })
-}
-
-fn keyboard_action(ctx: &egui::Context) -> Option<Action> {
-    ctx.input_mut(|input| {
-        for (modifiers, key, action) in [
-            (
-                egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
-                Key::S,
-                Action::SaveAs,
-            ),
-            (egui::Modifiers::COMMAND, Key::S, Action::Save),
-            (egui::Modifiers::COMMAND, Key::O, Action::Open),
-            (egui::Modifiers::COMMAND, Key::N, Action::New),
-        ] {
-            if input.consume_key(modifiers, key) {
-                return Some(action);
-            }
-        }
-        None
-    })
-}
 fn find_asset_pack() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("FRAMEWORK3D_ASSET_PACK")
         .map(PathBuf::from)

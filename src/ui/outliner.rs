@@ -11,7 +11,7 @@ use eframe::egui::{
     TextEdit, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 
-use super::{icons, theme};
+use super::{commands::PLAY_REASON, icons, theme};
 use crate::{
     editor::{EditCommand, PRIMITIVES},
     scene::{Entity, Scene},
@@ -27,8 +27,20 @@ struct Rename {
     focused: bool,
 }
 
+/// Shortcut text the context menu shows, kept in step with the keybindings.
+#[derive(Default, Clone)]
+pub struct Hints {
+    pub rename: String,
+    pub duplicate: String,
+    pub delete: String,
+    pub frame: String,
+}
+
 #[derive(Default)]
 pub struct Outliner {
+    /// Play mode is on: structure-changing items are disabled.
+    pub playing: bool,
+    pub hints: Hints,
     collapsed: HashSet<u32>,
     initialized: bool,
     last_selection: Option<u32>,
@@ -99,18 +111,6 @@ impl Outliner {
         }
         self.last_selection = *selected;
 
-        let typing = ui
-            .ctx()
-            .memory(|memory| memory.focused())
-            .is_some_and(|id| TextEdit::load_state(ui.ctx(), id).is_some());
-        if !typing
-            && self.renaming.is_none()
-            && let Some(id) = *selected
-            && ui.ctx().input(|input| input.key_pressed(Key::F2))
-        {
-            self.start_rename(scene, id);
-        }
-
         self.header(ui, scene, dirty, &mut output);
         let shown = filtered(scene, &self.filter);
 
@@ -126,6 +126,8 @@ impl Outliner {
                     selected,
                     reveal,
                     output: &mut output,
+                    playing: self.playing,
+                    hints: self.hints.clone(),
                 };
                 self.branch(ui, &mut context, None, 0);
                 if scene.entities.is_empty() {
@@ -140,13 +142,14 @@ impl Outliner {
                         RichText::new("No objects match the search.").color(theme::TEXT_FAINT),
                     );
                 }
-                background(ui, scene, selected, &mut output);
+                background(ui, scene, selected, &mut output, self.playing);
             });
         drag_ghost(ui, scene);
         output
     }
 
     fn header(&mut self, ui: &mut Ui, scene: &Scene, dirty: bool, output: &mut Output) {
+        let playing = self.playing;
         ui.horizontal(|ui| {
             icons::paint(ui, icons::Icon::Scene, theme::TEXT_MUTED);
             ui.add(egui::Label::new(RichText::new(&scene.name).strong()).truncate())
@@ -158,7 +161,7 @@ impl Outliner {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button("+", |ui| {
-                    create_menu(ui, None, output);
+                    create_menu(ui, None, output, playing);
                 })
                 .response
                 .on_hover_text("Create an object or folder");
@@ -260,12 +263,20 @@ impl Outliner {
         if item.clicked() || item.secondary_clicked() {
             *context.selected = Some(id);
         }
-        if item.double_clicked() {
+        if item.double_clicked() && !context.playing {
             self.start_rename(scene, id);
         }
         item.context_menu(|ui| {
             *context.selected = Some(id);
-            if let Some(command) = row_menu(ui, scene, entity, &mut context.output.frame) {
+            let menu = row_menu(
+                ui,
+                scene,
+                entity,
+                &mut context.output.frame,
+                context.playing,
+                &context.hints,
+            );
+            if let Some(command) = menu {
                 if matches!(command, EditCommand::Rename(..)) {
                     self.start_rename(scene, id);
                 } else {
@@ -283,15 +294,23 @@ impl Outliner {
                 self.collapsed.remove(&id);
             }
         }
-        if eye_response.clicked() {
-            context.output.command = Some(EditCommand::SetHidden(id, !entity.hidden));
-        }
-        if lock_response.clicked() {
-            context.output.command = Some(EditCommand::SetLocked(id, !entity.locked));
+        if context.playing {
+            // Visibility, locks and parents are structure: read-only during Play.
+            eye_response.clone().on_hover_text(PLAY_REASON);
+            lock_response.clone().on_hover_text(PLAY_REASON);
+        } else {
+            if eye_response.clicked() {
+                context.output.command = Some(EditCommand::SetHidden(id, !entity.hidden));
+            }
+            if lock_response.clicked() {
+                context.output.command = Some(EditCommand::SetLocked(id, !entity.locked));
+            }
         }
 
         // Drag-and-drop reparenting.
-        item.dnd_set_drag_payload(Dragged(id));
+        if !context.playing {
+            item.dnd_set_drag_payload(Dragged(id));
+        }
         let hovered_drop = item.dnd_hover_payload::<Dragged>().map(|payload| payload.0);
         let drop_valid = |dragged: u32| can_reparent(scene, dragged, Some(id));
         if let Some(payload) = item.dnd_release_payload::<Dragged>()
@@ -427,6 +446,8 @@ struct Context<'a> {
     selected: &'a mut Option<u32>,
     reveal: Option<u32>,
     output: &'a mut Output,
+    playing: bool,
+    hints: Hints,
 }
 
 /// Explicitly set toggles are bright; inherited ones are faint; unset ones show on hover.
@@ -478,14 +499,22 @@ fn can_reparent(scene: &Scene, dragged: u32, parent: Option<u32>) -> bool {
     }
 }
 
-fn row_menu(ui: &mut Ui, scene: &Scene, entity: &Entity, frame: &mut bool) -> Option<EditCommand> {
+fn row_menu(
+    ui: &mut Ui,
+    scene: &Scene,
+    entity: &Entity,
+    frame: &mut bool,
+    playing: bool,
+    hints: &Hints,
+) -> Option<EditCommand> {
     ui.set_min_width(190.0);
     let mut command = None;
     let mut item = |ui: &mut Ui, label: &str, shortcut: &str, value: EditCommand| {
-        if ui
-            .add(egui::Button::new(label).shortcut_text(shortcut))
-            .clicked()
-        {
+        let button = egui::Button::new(label).shortcut_text(shortcut);
+        let response = ui.add_enabled(!playing, button);
+        if playing {
+            response.on_disabled_hover_text(PLAY_REASON);
+        } else if response.clicked() {
             command = Some(value);
             ui.close();
         }
@@ -493,58 +522,71 @@ fn row_menu(ui: &mut Ui, scene: &Scene, entity: &Entity, frame: &mut bool) -> Op
     item(
         ui,
         "Rename",
-        "F2",
+        &hints.rename,
         EditCommand::Rename(entity.id, String::new()),
     );
-    item(ui, "Duplicate", "Ctrl+D", EditCommand::Duplicate);
-    item(ui, "Delete", "Del", EditCommand::Delete);
+    item(ui, "Duplicate", &hints.duplicate, EditCommand::Duplicate);
+    item(ui, "Delete", &hints.delete, EditCommand::Delete);
     item(ui, "Group", "", EditCommand::Group);
     if entity.parent.is_some() {
         item(ui, "Move to Root", "", EditCommand::Unparent);
     }
-    ui.menu_button("Create Child", |ui| {
-        for (label, mesh) in PRIMITIVES {
-            if ui.button(label).clicked() {
-                command = Some(EditCommand::CreateChild(mesh));
-                ui.close();
+    let mut child = None;
+    if playing {
+        ui.add_enabled(false, egui::Button::new("Create Child"))
+            .on_disabled_hover_text(PLAY_REASON);
+    } else {
+        ui.menu_button("Create Child", |ui| {
+            for (label, mesh) in PRIMITIVES {
+                if ui.button(label).clicked() {
+                    child = Some(EditCommand::CreateChild(mesh));
+                    ui.close();
+                }
             }
-        }
-    });
+        });
+    }
     ui.separator();
     let hide = if entity.hidden { "Show" } else { "Hide" };
-    if ui.button(hide).clicked() {
-        command = Some(EditCommand::SetHidden(entity.id, !entity.hidden));
-        ui.close();
-    }
     let lock = if entity.locked { "Unlock" } else { "Lock" };
-    if ui.button(lock).clicked() {
-        command = Some(EditCommand::SetLocked(entity.id, !entity.locked));
-        ui.close();
+    for (label, value) in [
+        (hide, EditCommand::SetHidden(entity.id, !entity.hidden)),
+        (lock, EditCommand::SetLocked(entity.id, !entity.locked)),
+    ] {
+        item(ui, label, "", value);
     }
     ui.separator();
     if ui
         .add_enabled(
             scene.is_visible(entity.id),
-            egui::Button::new("Frame in Viewport").shortcut_text("F"),
+            egui::Button::new("Frame in Viewport").shortcut_text(&hints.frame),
         )
         .clicked()
     {
         *frame = true;
         ui.close();
     }
-    command
+    command.or(child)
 }
 
 /// "New Folder" and the primitive list. `parent` None creates at the root.
-fn create_menu(ui: &mut Ui, parent: Option<u32>, output: &mut Output) {
+fn create_menu(ui: &mut Ui, parent: Option<u32>, output: &mut Output, playing: bool) {
     ui.set_min_width(160.0);
-    if ui.button("New Folder").clicked() {
+    let button = |ui: &mut Ui, label: &str| {
+        let response = ui.add_enabled(!playing, egui::Button::new(label));
+        if playing {
+            response.on_disabled_hover_text(PLAY_REASON);
+            false
+        } else {
+            response.clicked()
+        }
+    };
+    if button(ui, "New Folder") {
         output.command = Some(EditCommand::CreateFolder);
         ui.close();
     }
     ui.separator();
     for (label, mesh) in PRIMITIVES.into_iter().skip(1) {
-        if ui.button(label).clicked() {
+        if button(ui, label) {
             output.command = Some(match parent {
                 Some(_) => EditCommand::CreateChild(mesh),
                 None => EditCommand::Create(mesh),
@@ -555,7 +597,13 @@ fn create_menu(ui: &mut Ui, parent: Option<u32>, output: &mut Output) {
 }
 
 /// The empty space under the tree: click to deselect, drop to move to the root, right-click to create.
-fn background(ui: &mut Ui, scene: &Scene, selected: &mut Option<u32>, output: &mut Output) {
+fn background(
+    ui: &mut Ui,
+    scene: &Scene,
+    selected: &mut Option<u32>,
+    output: &mut Output,
+    playing: bool,
+) {
     let height = ui.available_height().max(theme::ROW_HEIGHT * 2.0);
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
@@ -585,7 +633,7 @@ fn background(ui: &mut Ui, scene: &Scene, selected: &mut Option<u32>, output: &m
     {
         output.command = Some(EditCommand::Reparent(payload.0, None));
     }
-    response.context_menu(|ui| create_menu(ui, None, output));
+    response.context_menu(|ui| create_menu(ui, None, output, playing));
 }
 
 fn drag_ghost(ui: &Ui, scene: &Scene) {

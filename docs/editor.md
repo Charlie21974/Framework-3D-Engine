@@ -31,6 +31,16 @@ Every change creates an undo step like any other Inspector edit; continuous drag
 
 Developers: `ui::inspect::register_schema(name, Schema)` adds labels, tooltips, ranges, units, enum options and colour hints. `value_editor` edits a `serde_json::Value`, and `serde_editor` edits any serde type that implements `Default`.
 
+## Command palette
+
+Press **Ctrl/Cmd+Shift+P** or **F1** (or choose **Help → Command Palette**) to search every editor action: file, edit, create, tools, view, play, panels and layouts. Type to filter. The match is fuzzy, so `dup` finds Duplicate and `sa as` finds Save Scene As. Use Up and Down to move, **Enter** to run and **Esc** to close. Each row shows its shortcut. A command that cannot run now is dimmed and shows the reason, for example "Select an object first".
+
+## Keyboard shortcuts
+
+Menus, the palette and the keyboard share one command list, so the shortcuts below are defaults you can change. Open **Help → Keyboard Shortcuts** (or search the palette for it) to view and search them. **Set** replaces a command's bindings, **Add** keeps the existing ones, **Clear** unbinds it and **Reset** restores its default. If a key is already used, the window names the other command and asks whether to reassign it. **Reset All to Defaults** restores everything.
+
+Changes are saved to `<config>/Framework3D/keybindings.json` next to `layouts.json`, and `FRAMEWORK3D_CONFIG_DIR` overrides the directory. The file lists only the commands you changed, for example `{"version": 1, "bindings": {"edit.group": ["Ctrl+G"]}}`. An unreadable file is ignored with a console warning. Plain keys such as W, F and Delete do not fire while a text field has focus, and file shortcuts and the palette still do.
+
 ## Editing and play
 
 Use **Edit → Undo** and **Redo** to step through edit commands. The toolbar's Play control starts simulation from the edit scene. Pause holds the current runtime state, Play resumes it, and Stop restores the edit scene.
@@ -39,15 +49,20 @@ Use **Edit → Undo** and **Redo** to step through edit commands. The toolbar's 
 | --- | --- |
 | New, open, save | Ctrl/Cmd+N, Ctrl/Cmd+O, Ctrl/Cmd+S |
 | Save As | Ctrl/Cmd+Shift+S |
-| Undo / redo | Ctrl/Cmd+Z / Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y |
+| Undo / redo | Ctrl/Cmd+Z / Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z |
 | Duplicate / delete | Ctrl/Cmd+D / Delete |
-| Rename in Outliner | F2 |
+| Rename the selection | F2 |
+| Command palette | Ctrl/Cmd+Shift+P or F1 |
 | Start or stop Play mode | Ctrl/Cmd+P |
 | Move / Rotate / Scale | W / E / R |
 | Cancel an active gizmo drag | Esc |
 | Frame selection / reset view | F / Home |
 | Orbit / pan / zoom | Right-drag / middle-drag / mouse wheel |
 
-Move uses world axes. Rotate and Scale use local axes.
+Move uses world axes. Rotate and Scale use local axes. These are the defaults; see [Keyboard shortcuts](#keyboard-shortcuts) to rebind them.
+
+### Play mode
+
+While the simulation runs or is paused, the viewport gets a tinted frame and a badge. Commands that change the scene structure are disabled with the tooltip "Stop play mode to change the scene structure": Undo, Redo, Rename, Duplicate, Delete, Group, Move to Root and Create in the Edit menu, the Outliner context menus and the palette, plus dragging to reparent and the visibility and lock toggles. The gizmo tool keys (W, E, R) belong to gameplay and do nothing while playing. Stop restores the edited scene and re-enables them.
 
 See the [editor](../src/editor.rs), [workspace](../src/ui/workspace.rs) and [input routing](../src/main.rs).
