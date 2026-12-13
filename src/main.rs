@@ -13,6 +13,7 @@ mod environment;
 pub mod export;
 mod geometry;
 mod gizmo;
+mod gpu;
 mod gpu_timer;
 mod graphics;
 mod history;
@@ -1959,6 +1960,10 @@ fn main() -> eframe::Result {
                     | wgpu::Features::INDIRECT_FIRST_INSTANCE);
             descriptor
         });
+        // On Vulkan, open the device ourselves to enable optional extensions (Anti-Lag 2).
+        if let Some(existing) = gpu::setup(setup) {
+            options.wgpu_options.wgpu_setup = existing;
+        }
     }
     // Benchmarks always run uncapped; otherwise the saved preference decides.
     let vsync = !launch.benchmark && ui::preferences::Preferences::load().vsync;
