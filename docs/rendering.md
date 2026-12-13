@@ -68,3 +68,31 @@ presentation to the display refresh rate.
 
 To measure the CPU limiter over 120 frame intervals with simulated work, run
 `cargo test --locked benchmark_60_fps -- --ignored --nocapture`.
+
+## Native Vulkan game presentation
+
+On Windows and Linux, set `FRAMEWORK3D_RUNNER=native` to opt an exported game
+into one present per rendered frame. The editor and default game path use eframe.
+There is no interpolation in this step.
+
+eframe 0.33 exposes only a test constructor for Frame. Share engine initialization
+via the egui context and RenderState, and pass a Frame only for editor dialogs
+after the game update returns. The native winit loop feeds egui-winit input to
+Context::run, then egui-wgpu draws the scene texture and HUD together into a
+non-sRGB wgpu color target. Apply window commands and platform output each frame.
+
+Use gpu::setup's existing device. Borrow the Vulkan surface from an unconfigured
+wgpu surface created from the window and own the swapchain in ash. Require
+presentation support on wgpu's queue family. Game queue submissions and raw
+submit/present calls run serially on the event-loop thread. Keep background
+workers off this queue. No second queue or ownership transfers are needed.
+
+End the wgpu pass with an explicit COPY_SRC transition so its tracker agrees
+with Vulkan. On the same queue, wait for acquisition at TRANSFER, discard the
+acquired image's previous contents (UNDEFINED to TRANSFER_DST_OPTIMAL), copy
+matching pixels, then transition to PRESENT_SRC_KHR. Leave the source in
+TRANSFER_SRC_OPTIMAL for wgpu's next transition. Reuse command buffers and
+acquire semaphores only after their submission fence signals, and use one
+present semaphore per swapchain image so reacquisition protects reuse. Mark
+Anti-Lag INPUT before input and PRESENT immediately before queue present.
+Drain the queue on recreation or teardown and suspend drawing at zero size.

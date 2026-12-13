@@ -22,6 +22,8 @@ mod launch;
 mod library;
 mod lod;
 mod material_graph;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod native;
 mod performance;
 mod physics;
 mod post;
@@ -169,14 +171,11 @@ struct FrameworkEngine {
 
 impl FrameworkEngine {
     fn new(
-        cc: &eframe::CreationContext<'_>,
+        ctx: &egui::Context,
+        state: &eframe::egui_wgpu::RenderState,
         launch: Launch,
         ui_args: UiArgs,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let state = cc
-            .wgpu_render_state
-            .clone()
-            .ok_or("Framework 3D Engine requires the wgpu renderer")?;
         let geometry = Geometry::new();
         let mut scene = if launch.stress {
             Scene::visibility_benchmark()
@@ -188,7 +187,7 @@ impl FrameworkEngine {
         }
         let camera = Camera::default();
         let script_root = scripting::ScriptRoot::new(scripting::project_root(None));
-        let mut renderer = Renderer::new(state, &geometry);
+        let mut renderer = Renderer::new(state.clone(), &geometry);
         let audio = audio::AudioMixer::with_default_device();
         let viewport = renderer.render(View {
             size: [1, 1],
@@ -226,7 +225,7 @@ impl FrameworkEngine {
             debug_interactor: launch.grass_interactor,
             vegetation_time: 0.0,
             editor: Editor::new(
-                &cc.egui_ctx,
+                ctx,
                 editor::Options {
                     // Captures and benchmarks must not read or overwrite the user's layout.
                     persist_layout: !game
@@ -261,16 +260,8 @@ impl FrameworkEngine {
             } else {
                 find_asset_pack()
             },
-            ai: ai::Live::start(
-                &cc.egui_ctx,
-                !game && launch.capture.is_none() && !launch.benchmark,
-            ),
-            pacing: latency::FramePacing::new(
-                &cc.wgpu_render_state
-                    .as_ref()
-                    .ok_or("Framework 3D Engine requires the wgpu renderer")?
-                    .device,
-            ),
+            ai: ai::Live::start(ctx, !game && launch.capture.is_none() && !launch.benchmark),
+            pacing: latency::FramePacing::new(&state.device),
             loaded_hdri: None,
             capture: launch.capture,
             captured_frames: 0,
@@ -286,10 +277,10 @@ impl FrameworkEngine {
             script_root,
             script_panel: scripting::ScriptPanel::default(),
             material_project: None,
-            material_editor: material_graph::MaterialEditor::new(cc.wgpu_render_state.as_ref()),
+            material_editor: material_graph::MaterialEditor::new(Some(state)),
         };
         app.renderer.set_material_project(app.script_root.get());
-        material_graph::component::set_project(&cc.egui_ctx, app.script_root.get());
+        material_graph::component::set_project(ctx, app.script_root.get());
         app.baseline = app.scene.clone();
         let default_scene = !launch.benchmark
             && !launch.demo
@@ -1488,6 +1479,12 @@ impl eframe::App for FrameworkEngine {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Frame limiter and Anti-Lag 2 INPUT marker, before the frame's input is used.
         self.pacing.before_input();
+        self.update_engine(ctx, Some(frame));
+    }
+}
+
+impl FrameworkEngine {
+    fn update_engine(&mut self, ctx: &egui::Context, frame: Option<&eframe::Frame>) {
         let _update_timer = performance::begin_update();
         if self.loading_scene(ctx) {
             return;
@@ -1694,6 +1691,7 @@ impl eframe::App for FrameworkEngine {
             ctx.request_repaint();
             return;
         }
+        let frame = frame.expect("editor dialogs require an eframe window");
         if modal_open {
             self.confirm_pending(ctx, frame);
         } else if let Some(action) = action {
@@ -1999,9 +1997,31 @@ fn main() -> eframe::Result {
     if !vsync {
         options.wgpu_options.present_mode = wgpu::PresentMode::AutoNoVsync;
     }
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    if launch.game.is_some() && std::env::var("FRAMEWORK3D_RUNNER").as_deref() == Ok("native") {
+        return native::run(
+            options.viewport.with_title(title),
+            options.wgpu_options.wgpu_setup,
+            launch,
+            ui_args,
+            vsync,
+        )
+        .map_err(eframe::Error::AppCreation);
+    }
     eframe::run_native(
         &title,
         options,
-        Box::new(move |cc| Ok(Box::new(FrameworkEngine::new(cc, launch, ui_args)?))),
+        Box::new(move |cc| {
+            let state = cc
+                .wgpu_render_state
+                .as_ref()
+                .ok_or("Framework 3D Engine requires the wgpu renderer")?;
+            Ok(Box::new(FrameworkEngine::new(
+                &cc.egui_ctx,
+                state,
+                launch,
+                ui_args,
+            )?))
+        }),
     )
 }
