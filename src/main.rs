@@ -1072,7 +1072,7 @@ impl FrameworkEngine {
                     scene_path: self.project.path.as_deref(),
                     scene_name: &self.scene.name,
                     dirty: self.project.dirty,
-                    library_root: None,
+                    library_root: crate::library::installed().map(|l| l.root()),
                 };
                 self.export_wizard.open(ctx, &input);
             }
@@ -1708,7 +1708,7 @@ impl FrameworkEngine {
                 scene_path: self.project.path.as_deref(),
                 scene_name: &self.scene.name,
                 dirty: self.project.dirty,
-                library_root: None,
+                library_root: crate::library::installed().map(|l| l.root()),
             };
             if let Some(ui::export_wizard::Event::Save) =
                 self.export_wizard.show(ctx, frame, &input)

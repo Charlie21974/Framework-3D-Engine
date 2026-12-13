@@ -37,6 +37,7 @@ pub static COMPONENTS: &[ComponentInfo] = &[ComponentInfo {
     inspector: Some(animator_inspector),
 }];
 
+#[cfg(test)]
 pub const DEFAULT_MODEL: &str = "assets/characters/quaternius-robot/RobotExpressive.glb";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

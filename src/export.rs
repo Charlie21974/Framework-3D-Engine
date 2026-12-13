@@ -144,6 +144,9 @@ fn source(root: &Path, path: &Path) -> Result<PathBuf> {
 struct Walk {
     files: BTreeMap<PathBuf, PathBuf>,
     library: BTreeMap<String, BTreeSet<String>>,
+    /// Animator models and animation libraries that are not project files: paths relative to
+    /// the asset library, mapped to library entries once the library is known.
+    library_paths: BTreeSet<String>,
     warnings: Vec<String>,
 }
 impl Walk {
@@ -165,19 +168,14 @@ impl Walk {
         }
         for e in &scene.entities {
             if let Some(data) = e.components.get(crate::animation::system::ANIMATOR) {
-                let model = Path::new(
-                    data["model"]
-                        .as_str()
-                        .unwrap_or(crate::animation::system::DEFAULT_MODEL),
-                );
-                if !matches!(ext(model).as_str(), "gltf" | "glb") {
-                    return Err("Expected an animated glTF model".into());
-                }
-                self.asset(root, Path::new(""), model)?;
-                let markers = crate::animation::gltf::markers_path(model);
-                let file = source(root, &markers)?;
-                if file.is_file() {
-                    self.files.insert(markers, file);
+                // An empty Model means the entity's own model, exported with its mesh asset.
+                let model = data["model"].as_str().unwrap_or("").trim();
+                let libraries = data["libraries"].as_array().into_iter().flatten();
+                for path in std::iter::once(model)
+                    .chain(libraries.filter_map(|v| v.as_str()))
+                    .filter(|p| !p.trim().is_empty())
+                {
+                    self.animation_file(root, path.trim())?;
                 }
             }
             for (key, field, dir) in [
@@ -200,6 +198,50 @@ impl Walk {
                         self.script(root, base, data["source"].as_str().unwrap_or(""))?
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+    /// An Animator model or animation library: a project file is copied with its marker file;
+    /// anything else is looked up in the asset library later.
+    fn animation_file(&mut self, root: &Path, path: &str) -> Result<()> {
+        let p = Path::new(path);
+        relative(p)?;
+        if !matches!(ext(p).as_str(), "gltf" | "glb") {
+            return Err(format!("Expected an animated glTF model: {path}").into());
+        }
+        if !source(root, p)?.is_file() {
+            self.library_paths.insert(path.replace('\\', "/"));
+            return Ok(());
+        }
+        self.asset(root, Path::new(""), p)?;
+        let markers = crate::animation::gltf::markers_path(p);
+        let file = source(root, &markers)?;
+        if file.is_file() {
+            self.files.insert(markers, file);
+        }
+        Ok(())
+    }
+    /// Maps library-relative animation paths to the library entries and tiers that list them.
+    fn resolve_library_paths(&mut self, lib: &Path) -> Result<()> {
+        if self.library_paths.is_empty() {
+            return Ok(());
+        }
+        let manifest: library::Manifest =
+            serde_json::from_slice(&fs::read(source(lib, Path::new("library.json"))?)?)?;
+        for path in std::mem::take(&mut self.library_paths) {
+            let found = manifest.assets.iter().find_map(|entry| {
+                entry
+                    .files
+                    .iter()
+                    .find(|(_, files)| files.model.as_deref() == Some(path.as_str()))
+                    .map(|(tier, _)| (entry.id.clone(), tier.clone()))
+            });
+            match found {
+                Some((id, tier)) => {
+                    self.library.entry(id).or_default().insert(tier);
+                }
+                None => self.warnings.push(format!("Missing {path}")),
             }
         }
         Ok(())
@@ -510,12 +552,13 @@ fn package(req: &ExportRequest, progress: &dyn Fn(ExportProgress)) -> Result<Exp
         storage::write_document(&out, &scene, &assets)?;
         sizes.insert(path.clone(), out.metadata()?.len());
     }
-    if !walk.library.is_empty() {
+    if !walk.library.is_empty() || !walk.library_paths.is_empty() {
         let lib = match &req.library_root {
             Some(path) => path.canonicalize()?,
             None => source(&root, Path::new("assets/library"))?,
         };
         if lib.join("library.json").is_file() {
+            walk.resolve_library_paths(&lib)?;
             let manifest = walk.catalogue(&lib)?;
             let path = PathBuf::from("assets/library/library.json");
             let out = stage.path().join(&path);
@@ -691,6 +734,41 @@ mod tests {
             walk.files.into_keys().collect::<BTreeSet<_>>(),
             expected.map(PathBuf::from).into_iter().collect()
         );
+        Ok(())
+    }
+    #[test]
+    fn animators_export_library_animations_and_accept_an_empty_model() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let lib = root.join("library");
+        fs::create_dir_all(lib.join("models/ual"))?;
+        fs::copy(
+            crate::animation::system::resolve_model(crate::animation::system::DEFAULT_MODEL),
+            lib.join("models/ual/UAL.glb"),
+        )?;
+        fs::write(lib.join("library.json"),json!({"format":library::MANIFEST_FORMAT,"version":library::MANIFEST_VERSION,"assets":[{"id":"ual","name":"UAL","category":"Test","license":"CC0-1.0","source_url":"https://example.invalid","kind":"animation","files":{"1k":{"model":"models/ual/UAL.glb"}}}]}).to_string())?;
+        let mut scene = Scene::demo();
+        scene.entities[0].components.insert(
+            crate::animation::system::ANIMATOR.into(),
+            json!({"model":"","clip":"","libraries":["models/ual/UAL.glb"]}),
+        );
+        let mut walk = Walk::default();
+        walk.scene(&scene, Path::new(""), root)?;
+        assert!(walk.files.is_empty(), "nothing is read from the project");
+        walk.resolve_library_paths(&lib)?;
+        let manifest = walk.catalogue(&lib)?;
+        assert_eq!(manifest.assets.len(), 1);
+        assert!(
+            walk.files
+                .contains_key(Path::new("assets/library/models/ual/UAL.glb"))
+        );
+        assert!(walk.warnings.is_empty(), "{:?}", walk.warnings);
+        // A non-glTF model is still refused.
+        scene.entities[0].components.insert(
+            crate::animation::system::ANIMATOR.into(),
+            json!({"model":"hero.fbx"}),
+        );
+        assert!(Walk::default().scene(&scene, Path::new(""), root).is_err());
         Ok(())
     }
     #[test]
