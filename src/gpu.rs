@@ -17,6 +17,8 @@ pub struct Capabilities {
     pub vulkan: bool,
     /// `VK_AMD_anti_lag` is enabled on the device.
     pub anti_lag: bool,
+    /// Queue indices 1..=3 are reserved for the FFX swapchain.
+    pub frame_generation: bool,
 }
 
 static CAPABILITIES: OnceLock<Capabilities> = OnceLock::new();
@@ -27,15 +29,15 @@ pub fn capabilities() -> Capabilities {
 }
 
 /// Builds the wgpu setup for eframe. Returns `None` to keep eframe's default path.
-pub fn setup(create: &WgpuSetupCreateNew) -> Option<WgpuSetup> {
+pub fn setup(create: &WgpuSetupCreateNew, frame_generation: bool) -> Option<WgpuSetup> {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
-        let existing = vulkan::open(create)?;
+        let existing = vulkan::open(create, frame_generation)?;
         Some(WgpuSetup::Existing(existing))
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
-        let _ = create;
+        let _ = (create, frame_generation);
         None
     }
 }
@@ -59,7 +61,7 @@ mod vulkan {
         anti_lag: vk::Bool32,
     }
 
-    pub(super) fn open(create: &WgpuSetupCreateNew) -> Option<WgpuSetupExisting> {
+    pub(super) fn open(create: &WgpuSetupCreateNew, requested: bool) -> Option<WgpuSetupExisting> {
         let instance = wgpu::Instance::new(&create.instance_descriptor);
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: create.power_preference,
@@ -71,12 +73,48 @@ mod vulkan {
             return None;
         }
         let descriptor = (create.device_descriptor)(&adapter);
-        let (hal_device, anti_lag) = {
+        let (hal_device, anti_lag, frame_generation) = {
             // SAFETY: the backend was checked above; the guard is dropped before wgpu uses the
             // adapter again.
             let hal = unsafe { adapter.as_hal::<Vulkan>() }?;
             let anti_lag = supports_anti_lag(&hal);
+            // SDK 1.1.4 rejects any duplicate queue handles. wgpu-hal 27 opens
+            // family 0, index 0. Request three additional queues only for FG games.
+            let instance = hal.shared_instance().raw_instance();
+            let physical = hal.raw_physical_device();
+            let frame_generation = requested
+                && cfg!(windows)
+                && crate::render::fsr3::library_path().is_some()
+                && unsafe {
+                    let mut timeline = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
+                    let mut features =
+                        vk::PhysicalDeviceFeatures2::default().push_next(&mut timeline);
+                    instance.get_physical_device_features2(physical, &mut features);
+                    timeline.timeline_semaphore != 0
+                        && instance
+                            .get_physical_device_properties(physical)
+                            .api_version
+                            >= vk::API_VERSION_1_2
+                        && instance
+                            .get_physical_device_queue_family_properties(physical)
+                            .first()
+                            .is_some_and(|family| {
+                                family.queue_count >= 4
+                                    && family.queue_flags.contains(
+                                        vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE,
+                                    )
+                            })
+                };
+            if requested && !frame_generation {
+                eprintln!(
+                    "Frame generation disabled: requires Windows, the FFX DLL and Vulkan 1.2 with timeline semaphores and four graphics/compute queues"
+                );
+            }
             let callback = Box::new(move |args: wgpu::hal::vulkan::CreateDeviceCallbackArgs| {
+                if frame_generation {
+                    let queue = &mut args.queue_create_infos[0];
+                    *queue = queue.queue_priorities(&[1.0; 4]);
+                }
                 if anti_lag {
                     args.extensions.push(ANTI_LAG);
                     // Lives for the program: one small allocation per device creation.
@@ -97,7 +135,7 @@ mod vulkan {
                 )
             };
             match device {
-                Ok(device) => (device, anti_lag),
+                Ok(device) => (device, anti_lag, frame_generation),
                 Err(error) => {
                     eprintln!(
                         "Vulkan device with optional extensions failed ({error}); using the default path"
@@ -117,6 +155,7 @@ mod vulkan {
             };
         let _ = CAPABILITIES.set(Capabilities {
             vulkan: true,
+            frame_generation,
             anti_lag,
         });
         eprintln!(

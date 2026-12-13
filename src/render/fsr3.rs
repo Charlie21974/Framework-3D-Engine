@@ -377,6 +377,18 @@ impl Drop for Fsr3 {
 }
 
 #[cfg(windows)]
+pub(crate) struct GenerationInputs {
+    pub depth: wgpu::Texture,
+    pub velocity: wgpu::Texture,
+    pub camera: Option<crate::shadow::CameraFrustum>,
+    pub jitter: Vec2,
+    pub reset: bool,
+}
+
+#[cfg(windows)]
+pub(crate) use ffi::generation::Generation;
+
+#[cfg(windows)]
 mod ffi {
     //! Hand-written bindings for the parts of `ffx_api.h`, `ffx_api_types.h`, `ffx_upscale.h`
     //! and `vk/ffx_api_vk.h` (FidelityFX SDK 1.1.4, `third_party/ffx/`) used here.
@@ -388,6 +400,7 @@ mod ffi {
     use std::ptr::{null, null_mut};
     use wgpu::hal::api::Vulkan;
 
+    pub(crate) mod generation;
     type ReturnCode = u32;
     type RawContext = *mut c_void;
     type Message = unsafe extern "C" fn(u32, *const u16);

@@ -164,6 +164,7 @@ pub struct Form {
     pub width: u32,
     pub height: u32,
     pub graphics: Quality,
+    pub frame_generation: bool,
     pub latency: crate::latency::Settings,
     /// Folder that will contain the game's output folder.
     pub parent: String,
@@ -180,6 +181,7 @@ impl Form {
             width: 1280,
             height: 720,
             graphics: Quality::High,
+            frame_generation: false,
             latency: Default::default(),
             parent: String::new(),
         }
@@ -528,6 +530,7 @@ fn begin(ctx: &egui::Context, session: &mut Session, input: &Input) {
             window_size: [form.width, form.height],
             fullscreen: form.fullscreen,
             graphics: form.graphics,
+            frame_generation: form.frame_generation,
             latency: form.latency,
             version: form.version.trim().to_owned(),
         },
@@ -660,6 +663,22 @@ fn game_page(ui: &mut egui::Ui, session: &mut Session, input: &Input) {
             ui.end_row();
         });
     super::preferences::latency_ui(ui, &mut form.latency);
+    use crate::render::fsr3::{self, Status};
+    let reason = match fsr3::status() {
+        Status::Ready(_) => None,
+        Status::Unchecked => Some("Checking FSR 3.1 availability".to_owned()),
+        Status::Unavailable(reason) => Some(reason),
+    };
+    if reason.is_some() {
+        form.frame_generation = false;
+    }
+    ui.add_enabled(
+        reason.is_none(),
+        egui::Checkbox::new(&mut form.frame_generation, "FSR 3.1 frame generation"),
+    );
+    if let Some(reason) = reason {
+        ui.weak(reason);
+    }
     ui.add_space(theme::SPACE_S);
     ui.label(RichText::new("Additional scenes").color(theme::TEXT_MUTED));
     let others: Vec<_> = scenes

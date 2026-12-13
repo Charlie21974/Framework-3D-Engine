@@ -450,6 +450,10 @@ pub struct Renderer {
     temporal: taa::Temporal,
     reconstruction: upscale::Reconstruction,
     capture_mode: Option<Upscaler>,
+    #[cfg(windows)]
+    pub(crate) generate_frames: bool,
+    #[cfg(windows)]
+    pub(crate) generation_inputs: Option<fsr3::GenerationInputs>,
     meshes: Vec<GpuMesh>,
     mesh_indices: HashMap<MeshKind, usize>,
     skinned: HashMap<u32, usize>,
@@ -765,6 +769,10 @@ impl Renderer {
             temporal,
             reconstruction,
             capture_mode: upscale::Reconstruction::capture_mode(),
+            #[cfg(windows)]
+            generate_frames: false,
+            #[cfg(windows)]
+            generation_inputs: None,
             meshes,
             mesh_indices,
             skinned: HashMap::new(),
@@ -982,6 +990,12 @@ impl Renderer {
             view.settings.aa = crate::graphics::AntiAliasing::Taa;
         } else {
             view.settings.upscaler = view.settings.upscaler.fsr1_fallback();
+        }
+        #[cfg(windows)]
+        if self.generate_frames {
+            // TAA produces the same resolved camera/object velocity as FSR 3.1.
+            view.settings.aa = crate::graphics::AntiAliasing::Taa;
+            view.size = view.native_size;
         }
         self.surfaces
             .poll(&self.state.device, &self.state.queue, |old, new| {
@@ -1574,6 +1588,33 @@ impl Renderer {
         let timing = stamps
             .zip(self.timer.as_ref())
             .map(|(stamps, timer)| timer.finish(&mut encoder, stamps));
+        #[cfg(windows)]
+        if self.generate_frames
+            && let Some(velocity) = self.temporal.velocity()
+        {
+            let depth = targets.depth.texture();
+            let velocity = velocity.texture();
+            encoder.transition_resources(
+                std::iter::empty(),
+                [
+                    (depth, wgpu::TextureUses::COPY_SRC),
+                    (velocity, wgpu::TextureUses::RESOURCE),
+                ]
+                .into_iter()
+                .map(|(texture, state)| wgpu::TextureTransition {
+                    texture,
+                    selector: None,
+                    state,
+                }),
+            );
+            self.generation_inputs = Some(fsr3::GenerationInputs {
+                depth: depth.clone(),
+                velocity: velocity.clone(),
+                camera,
+                jitter: frame.jitter,
+                reset: !frame.valid,
+            });
+        }
         earlier.push(encoder.finish());
         queue.submit(earlier);
         let texture_id = targets.texture_id;

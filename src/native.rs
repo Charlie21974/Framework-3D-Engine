@@ -160,9 +160,11 @@ impl Game {
         if size.width == 0 || size.height == 0 {
             return Ok(false);
         }
-        let Some(target) = self.presenter.target(size.into())? else {
-            return Ok(false);
-        };
+        #[cfg(windows)]
+        {
+            self.engine.renderer.generate_frames = self.presenter.generate;
+            self.engine.renderer.generation_inputs = None;
+        }
         self.engine.pacing.before_input();
         let root = egui::ViewportId::ROOT;
         egui_winit::update_viewport_info(
@@ -202,19 +204,66 @@ impl Game {
             );
         }
         let jobs = self.ctx.tessellate(output.shapes, output.pixels_per_point);
-        paint(
-            &self.state,
-            target,
-            &jobs,
-            output.textures_delta,
-            output.pixels_per_point,
-        );
+        #[cfg(windows)]
+        let inputs = self.engine.renderer.generation_inputs.take();
+        #[cfg(windows)]
+        let ready = inputs.is_some();
+        #[cfg(not(windows))]
+        let ready = false;
+        let Some((target, ui)) = self.presenter.target(size.into(), ready)? else {
+            return Ok(false);
+        };
+        let mut delta = output.textures_delta;
+        if let Some(ui) = ui {
+            // The game viewport is a dedicated egui texture. Keep every other mesh
+            // and paint callback in the premultiplied HUD, including text and icons.
+            let (scene, hud) = split_jobs(jobs, self.engine.viewport);
+            let free = std::mem::take(&mut delta.free);
+            paint(
+                &self.state,
+                target,
+                &scene,
+                delta,
+                output.pixels_per_point,
+                false,
+            );
+            paint(
+                &self.state,
+                ui,
+                &hud,
+                egui::TexturesDelta { set: vec![], free },
+                output.pixels_per_point,
+                true,
+            );
+        } else {
+            paint(
+                &self.state,
+                target,
+                &jobs,
+                delta,
+                output.pixels_per_point,
+                false,
+            );
+        }
         self.window.pre_present_notify();
-        self.presenter.present(&self.engine.pacing)?;
+        self.presenter.present(
+            &self.engine.pacing,
+            #[cfg(windows)]
+            inputs.as_ref(),
+        )?;
         // A minimized window instead waits for Resized or Occluded(false).
         self.window.request_redraw();
         Ok(false)
     }
+}
+
+fn split_jobs(
+    jobs: Vec<egui::ClippedPrimitive>,
+    viewport: egui::TextureId,
+) -> (Vec<egui::ClippedPrimitive>, Vec<egui::ClippedPrimitive>) {
+    jobs.into_iter().partition(|job| {
+        matches!(&job.primitive, egui::epaint::Primitive::Mesh(mesh) if mesh.texture_id == viewport)
+    })
 }
 
 fn paint(
@@ -223,6 +272,7 @@ fn paint(
     jobs: &[egui::ClippedPrimitive],
     textures: egui::TexturesDelta,
     pixels_per_point: f32,
+    transparent: bool,
 ) {
     let mut renderer = state.renderer.write();
     let device = &state.device;
@@ -244,7 +294,11 @@ fn paint(
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: wgpu::LoadOp::Clear(if transparent {
+                        wgpu::Color::TRANSPARENT
+                    } else {
+                        wgpu::Color::BLACK
+                    }),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -264,5 +318,31 @@ fn paint(
     queue.submit(extra.into_iter().chain([encoder.finish()]));
     for id in textures.free {
         renderer.free_texture(&id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_viewport_meshes_enter_interpolation() {
+        let viewport = egui::TextureId::User(3);
+        let mesh = |id| egui::ClippedPrimitive {
+            clip_rect: egui::Rect::EVERYTHING,
+            primitive: egui::epaint::Primitive::Mesh(egui::Mesh::with_texture(id)),
+        };
+        let (scene, hud) = split_jobs(
+            vec![
+                mesh(egui::TextureId::Managed(0)),
+                mesh(viewport),
+                mesh(egui::TextureId::User(4)),
+            ],
+            viewport,
+        );
+        assert_eq!(scene.len(), 1);
+        assert!(
+            matches!(&scene[0].primitive,egui::epaint::Primitive::Mesh(m) if m.texture_id==viewport)
+        );
+        assert_eq!(hud.len(), 2);
     }
 }
