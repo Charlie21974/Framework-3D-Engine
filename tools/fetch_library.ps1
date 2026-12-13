@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     By default, verifies and restores the manifest without modifying it.
-    With -Refresh, fetches the CC0 materials, models and HDR environments listed in $Curated
+    With -Refresh, imports the pinned local ZIPs in $packs and fetches web entries in $Curated
     below from Poly Haven (https://polyhaven.com) and ambientCG
     (https://ambientcg.com) into assets/library, then writes
     assets/library/library.json and assets/library/ATTRIBUTION.md.
@@ -34,6 +34,13 @@
 .PARAMETER Prune
     Delete files under Root that the regenerated manifest no longer references.
 
+.PARAMETER Archives
+    Directory containing the pinned Quaternius and KayKit zip files.
+.PARAMETER WebOnly
+    Restore or verify just the original web catalog.
+.PARAMETER LocalOnly
+    Select only local packs. With -Refresh, retain web entries without network access.
+
 .PARAMETER Only
     Download only these curated IDs (for testing a new entry). The manifest is
     not rewritten in this mode.
@@ -49,6 +56,9 @@ param(
     [string]$Root = (Join-Path (Split-Path $PSScriptRoot -Parent) 'assets/library'),
     [ValidateRange(0, 10000)]
     [int]$DelayMs = 250,
+    [string]$Archives = (Join-Path $env:USERPROFILE 'Downloads'),
+    [switch]$LocalOnly,
+    [switch]$WebOnly,
     [switch]$Refresh,
     [switch]$VerifyOnly,
     [switch]$Prune,
@@ -652,6 +662,190 @@ function Get-EntryHashes($Entry, [string]$Directory) {
     return $hashes
 }
 
+# Pinned local releases. Only glTF roots in the named folders and their
+# explicitly referenced buffers/images enter the member list.
+$packs = @(
+    @{
+        Zip = 'Universal Base Characters[Standard].zip'
+        Hash = 'FDBF1804C90DFC1EA03E992BFF7DA2DFD1A79318E13270A660180F9308455F40'
+        Page = 'universalbasecharacters'
+        Folders = @{
+            'Universal Base Characters[Standard]/Base Characters/Godot - UE' = @('q', 'character', 'Characters/Quaternius', 'rigged humanoid')
+            'Universal Base Characters[Standard]/Hairstyles/Origin at 0/glTF (Godot)' = @('q_hair', 'model', 'Characters/Hairstyles', 'hair accessory')
+            'Universal Base Characters[Standard]/Hairstyles/Rigged to Head Bone/glTF (Godot -Unreal)' = @('q_head', 'model', 'Characters/Rigged Hairstyles', 'hair accessory rigged')
+        }
+    }
+    @{
+        Zip = 'Universal Animation Library[Standard].zip'
+        Hash = 'CC73FC4E495B82958207316596317A3F40B9FA38065BDE1027937452DA537724'
+        Page = 'universalanimationlibrary'
+        Folders = @{
+            'Universal Animation Library[Standard]/Unreal-Godot' = @('q', 'animation', 'Animations/Quaternius UAL', 'humanoid animation')
+        }
+    }
+    @{
+        Zip = 'Universal Animation Library 2[Standard].zip'
+        Hash = '4008EA208A604773A2B2177D965F0F5D3195498B5BF838C3F5785D68E95F2A68'
+        Page = 'universalanimationlibrary2'
+        Folders = @{
+            'Universal Animation Library 2[Standard]/Unreal-Godot' = @('q', 'animation', 'Animations/Quaternius UAL', 'humanoid animation')
+            'Universal Animation Library 2[Standard]/Female Mannequin/Unreal-Godot' = @('q', 'character', 'Characters/Quaternius', 'rigged female humanoid')
+        }
+    }
+    @{
+        Zip = 'Stylized Nature MegaKit[Standard].zip'
+        Hash = '298F6732B872E4CF7B30E6E7ABF9641C7F6DC6B326DF37AC089533ED7E3D58C9'
+        Page = 'stylizednaturemegakit'
+        Folders = @{ 'glTF' = @('q_nature', 'model', 'Stylized/Nature', 'nature stylized') }
+    }
+    @{
+        Zip = 'KayKit_Dungeon_Pack_1.1_FREE.zip'
+        Hash = '6ACB859D1AEFAE074F937D1E6F13656A7312B2BDB6D9F1232EBDADE8D93D6A1C'
+        Page = 'kaykit-dungeon-pack'
+        Folders = @{ 'KayKit_Dungeon_Pack_1.1_FREE/Assets/gltf' = @('kay_dungeon', 'model', 'Stylized/Dungeon', 'kaykit dungeon stylized') }
+    }
+    @{
+        Zip = 'KayKit_ResourceBits_1.0_FREE.zip'
+        Hash = '7056F1310896A4612A67703FD6D5AF389FCCCDEB46DF0A89E2322AA8E3BCFCF7'
+        Page = 'resource-bits'
+        Folders = @{ 'KayKit_ResourceBits_1.0_FREE/Assets/gltf' = @('kay_resource', 'model', 'Stylized/Resources', 'kaykit resource stylized') }
+    }
+)
+
+function Assert-ArchiveMember([string]$Path) {
+    Assert-RelativePath $Path
+    if ($Path.StartsWith('/') -or $Path.Contains('..') -or $Path -match '[\\<>|"?*]|(?:^|/)(?:[. ]*/|[^/]*[. ]/)' -or
+        $Path -notmatch '\.(gltf|glb|bin|png|jpg|txt)$') {
+        throw "Refusing archive member '$Path'"
+    }
+}
+
+# Keep the verified stream open for the entire batch, including extraction.
+$opened = @{}
+function Open-Pack([string]$Name, [string]$Hash) {
+    Assert-RelativePath $Name
+    if ($Name -notmatch '^[^\\/]+\.zip$') { throw "Invalid archive name '$Name'" }
+    if (!$opened.ContainsKey($Name)) {
+        $stream = [IO.File]::OpenRead((Join-Path $Archives $Name))
+        try {
+            $actual = (Get-FileHash -InputStream $stream).Hash
+            if ($actual -ne $Hash) { throw "SHA-256 mismatch for $Name" }
+            $stream.Position = 0
+            $opened[$Name] = @{ Hash = $actual; Zip = [IO.Compression.ZipArchive]::new($stream) }
+        } catch { $stream.Dispose(); throw }
+    }
+    if ($opened[$Name].Hash -ne $Hash) { throw "Conflicting hash for $Name" }
+    return $opened[$Name].Zip
+}
+
+function Copy-PackMembers($Entry, [string]$Stage) {
+    $source = $Entry.archive
+    $zip = Open-Pack $source.name $source.sha256
+    foreach ($pair in $source.members.GetEnumerator()) {
+        Assert-ArchiveMember $pair.Value
+        Assert-ArchiveMember $pair.Key
+        if (!$pair.Key.StartsWith("models/$($Entry.id)/") -or
+            $pair.Key.Substring("models/$($Entry.id)/".Length).Contains('/')) {
+            throw "Unexpected archive destination $($pair.Key)"
+        }
+        $member = $zip.GetEntry($pair.Value)
+        if (!$member) { throw "Missing member '$($pair.Value)' in $($source.name)" }
+        $file = Join-Path $Stage $pair.Key
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($member, $file)
+    }
+}
+
+function Read-GltfJson($Member) {
+    Assert-ArchiveMember $Member.FullName
+    $stream = $Member.Open()
+    try {
+        if ($Member.Name.EndsWith('.glb')) {
+            $reader = [IO.BinaryReader]::new($stream)
+            if ($reader.ReadUInt32() -ne 0x46546C67 -or $reader.ReadUInt32() -ne 2 -or
+                $reader.ReadUInt32() -ne $Member.Length) { throw 'Invalid GLB header' }
+            $length = $reader.ReadUInt32()
+            if ($reader.ReadUInt32() -ne 0x4E4F534A) { throw 'Expected GLB JSON chunk' }
+            $json = [Text.Encoding]::UTF8.GetString($reader.ReadBytes($length))
+        } else {
+            $json = [IO.StreamReader]::new($stream).ReadToEnd()
+        }
+        return $json | ConvertFrom-Json -AsHashtable -Depth 100
+    } finally { $stream.Dispose() }
+}
+
+function Get-PackEntries($Pack) {
+    $zip = Open-Pack $Pack.Zip $Pack.Hash
+    if ($Pack.Zip.StartsWith('KayKit')) {
+        $provider = 'KayKit'; $author = 'Kay Lousberg'
+        $url = "https://kaylousberg.itch.io/$($Pack.Page)"
+    } else {
+        $provider = $author = 'Quaternius'
+        $url = "https://quaternius.com/packs/$($Pack.Page).html"
+    }
+    foreach ($member in $zip.Entries) {
+        if ($member.Name -notmatch '\.(gltf|glb)$') { continue }
+        $folder = $member.FullName.Substring(0, $member.FullName.LastIndexOf('/'))
+        if (!$Pack.Folders.ContainsKey($folder)) { continue }
+        $prefix, $kind, $category, $tags = $Pack.Folders[$folder]
+        $stem = [IO.Path]::GetFileNameWithoutExtension($member.Name)
+        $id = ($prefix + '_' + $stem.ToLowerInvariant()) -replace '[^a-z0-9_]+','_'
+        if ($Only.Count -and $id -notin $Only) { continue }
+        $doc = Read-GltfJson $member
+        $name = ($stem -creplace '([a-z])([A-Z])','$1 $2') -replace '_',' ' -replace ' RM$',' (Root Motion)'
+        if ($prefix -eq 'q_head') { $name += ' (Rigged)' }
+        $item = @{ Id = $id; Kind = $kind; Category = $category }
+        $words = ($name -replace '[()]','') -split '\s+'
+        $entry = New-Entry $item $name @($author) $provider $url ($tags.Split(' ') + $words) $null
+        if ($kind -eq 'animation') {
+            $entry.clips = @($doc.animations.name)
+            if (!$entry.clips.Count) { throw "No clips in $id" }
+        }
+        $members = [ordered]@{}
+        $model = "models/$id/$($member.Name)"
+        $members[$model] = $member.FullName
+        $textures = @()
+        foreach ($group in 'buffers','images') {
+            foreach ($ref in $doc[$group]) {
+                $uri = $ref['uri']
+                if (!$uri -or $uri.StartsWith('data:')) { continue }
+                $file = [uri]::UnescapeDataString($uri)
+                Assert-ArchiveMember $file
+                # Base Characters references two normal maps with an extra _png suffix.
+                $source = if ($file -in 'T_Eye_Normal_png.png','T_Hair_1_Normal_png.png') {
+                    $file.Replace('_png.png','.png')
+                } else { $file }
+                $members["models/$id/$file"] = "$folder/$source"
+                if ($group -eq 'images') { $textures += "models/$id/$file" }
+            }
+        }
+        $entry.archive = [ordered]@{ name = $Pack.Zip; sha256 = $Pack.Hash; members = $members }
+        $stage = Join-Path ([IO.Path]::GetTempPath()) "framework-pack-$([guid]::NewGuid())"
+        try {
+            Copy-PackMembers $entry $stage
+            $entry.sha256 = [ordered]@{}
+            $bytes = 0L
+            foreach ($path in $members.Keys) {
+                $file = Join-Path $stage $path
+                $entry.sha256[$path] = (Get-FileHash -LiteralPath $file).Hash
+                $bytes += [IO.FileInfo]::new($file).Length
+                $target = Join-Path $Root $path
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+                [IO.File]::Copy($file, $target, $true)
+            }
+            $entry.files['1k'] = [ordered]@{ model = $model; textures = $textures; bytes = $bytes }
+            $preview = "thumbs/$id.png"
+            if (Test-Path -LiteralPath (Join-Path $Root $preview)) {
+                $entry.preview = $preview
+                $entry.sha256[$preview] = (Get-FileHash -LiteralPath (Join-Path $Root $preview)).Hash
+            }
+            $entry
+        } finally {
+            if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+        }
+    }
+}
+
 function Restore-Entry($Entry, [string]$Directory) {
     $id = $Entry.id
     if ($id -notmatch '^[A-Za-z0-9_-]+$' -or !$Entry.sha256.Count) { throw "Invalid manifest entry $id" }
@@ -678,10 +872,19 @@ function Restore-Entry($Entry, [string]$Directory) {
             Hero = $Entry.files.Contains('2k')
             KeepDirectXNormal = $Entry.sha256.Keys -like '*_NormalDX.jpg'
         }
-        switch ($Entry.provider) {
-            'Poly Haven' { $null = Add-PolyHavenAsset $item }
-            'ambientCG' { $null = Add-AmbientCgAsset $item }
-            default { throw "Unsupported provider for $id" }
+        if ($Entry.Contains('archive')) {
+            Copy-PackMembers $Entry $Root
+            if ($Entry.preview -in $missing) {
+                Assert-ArchiveMember $Entry.preview
+                [void][IO.Directory]::CreateDirectory((Join-Path $Root 'thumbs'))
+                [IO.File]::Copy((Join-Path $catalogRoot $Entry.preview), (Join-Path $Root $Entry.preview))
+            }
+        } else {
+            switch ($Entry.provider) {
+                'Poly Haven' { $null = Add-PolyHavenAsset $item }
+                'ambientCG' { $null = Add-AmbientCgAsset $item }
+                default { throw "Unsupported provider for $id" }
+            }
         }
         foreach ($relative in $missing) {
             $file = Join-Path $Root $relative
@@ -783,11 +986,18 @@ public static class SunEstimator {
 }
 
 # ---------------------------------------------------------------------------
+# Dot-source to test the member guard without touching the catalog.
+if ($MyInvocation.InvocationName -eq '.') { return }
+if ($WebOnly -and ($LocalOnly -or $Refresh)) { throw '-WebOnly is for restore or verification' }
+try {
+$catalogRoot = Join-Path (Split-Path $PSScriptRoot -Parent) 'assets/library'
 if ($VerifyOnly -and $Refresh) { throw 'Choose either -VerifyOnly or -Refresh' }
 if (!$Refresh) {
     if ($Prune) { throw '-Prune requires -Refresh' }
-    $catalog = Join-Path (Split-Path $PSScriptRoot -Parent) 'assets/library/library.json'
+    $catalog = Join-Path $catalogRoot 'library.json'
     $manifest = Get-Content -LiteralPath $catalog -Raw | ConvertFrom-Json -AsHashtable
+    if ($WebOnly) { $manifest.assets = @($manifest.assets | Where-Object { !$_.Contains('archive') }) }
+    if ($LocalOnly) { $manifest.assets = @($manifest.assets | Where-Object { $_.Contains('archive') }) }
     $selected = @($manifest.assets | Where-Object { !$Only.Count -or $_.id -in $Only })
     if ($Only.Count -and $selected.Count -ne $Only.Count) { throw 'Unknown or duplicate library ID' }
     $count = 0
@@ -809,11 +1019,25 @@ foreach ($item in $Curated) {
     $ids[$item.Id.ToLowerInvariant()] = $true
 }
 
-$selected = @($Curated | Where-Object { $Only.Count -eq 0 -or $_.Id -in $Only })
-if ($Only.Count -gt 0 -and $selected.Count -ne $Only.Count) {
+$selected = @($Curated | Where-Object { !$LocalOnly -and (!$Only.Count -or $_.Id -in $Only) })
+$entries = [Collections.Generic.List[object]]::new()
+if ($LocalOnly -and !$Only.Count) {
+    $base = Get-Content -LiteralPath (Join-Path $catalogRoot 'library.json') -Raw | ConvertFrom-Json -AsHashtable
+    foreach ($entry in $base.assets) { if (!$entry.Contains('archive')) { $entries.Add($entry) } }
+}
+if (!$Only.Count -or $Only.Where({ !$ids.ContainsKey($_) }).Count) {
+    foreach ($pack in $packs) {
+        if ($Only.Count -and !$Only.Where({ !$ids.ContainsKey($_) }).Count) { break }
+        foreach ($entry in (Get-PackEntries $pack)) {
+            if ($ids.ContainsKey($entry.id)) { throw "Duplicate id $($entry.id)" }
+            $ids[$entry.id] = $true
+            $entries.Add($entry)
+        }
+    }
+}
+if ($Only.Count -gt 0 -and $selected.Count + $entries.Count -ne $Only.Count) {
     throw "Some -Only IDs are not in the curated list: $($Only -join ', ')"
 }
-$entries = [Collections.Generic.List[object]]::new()
 $failures = [Collections.Generic.List[string]]::new()
 $index = 0
 foreach ($item in $selected) {
@@ -842,8 +1066,8 @@ if ($Only.Count -gt 0) {
     return
 }
 
-$kindOrder = @{ material = 0; model = 1; hdri = 2 }
-$sorted = $entries | Sort-Object { $kindOrder[$_.kind] }, { $_.category }, { $_.id }
+$kindOrder = @{ material = 0; model = 1; hdri = 2; character = 3; animation = 4 }
+$sorted = $entries | Sort-Object { $_.Contains('archive') }, { $kindOrder[$_.kind] }, { $_.category }, { $_.id }
 $manifest = [ordered]@{
     format    = 'framework3d-library'
     version   = 1
@@ -852,7 +1076,7 @@ $manifest = [ordered]@{
     assets    = @($sorted)
 }
 $json = $manifest | ConvertTo-Json -Depth 16
-[IO.File]::WriteAllText((Join-Path $Root 'library.json'), $json + "`n", [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText((Join-Path $Root 'library.json'), $json.Replace("`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
 
 # ATTRIBUTION.md is generated from the same data so it never drifts from the manifest.
 $lines = [Collections.Generic.List[string]]::new()
@@ -863,8 +1087,8 @@ $lines.Add('')
 $lines.Add('- [Poly Haven](https://polyhaven.com) assets: [Poly Haven license](https://polyhaven.com/license). Fetched with the Poly Haven public API (Powered by Poly Haven).')
 $lines.Add('- [ambientCG](https://ambientcg.com) assets: [ambientCG license](https://docs.ambientcg.com/license/). ambientCG asks for, but does not require, the credit "Created using <asset> from ambientCG.com, licensed under the Creative Commons CC0 1.0 Universal License." Its API does not list individual authors, so those assets are credited to ambientCG.')
 $lines.Add('')
-foreach ($kind in 'material', 'model', 'hdri') {
-    $title = @{ material = 'Materials'; model = 'Models'; hdri = 'HDR environments' }[$kind]
+foreach ($kind in 'material', 'model', 'hdri', 'character', 'animation') {
+    $title = @{ material = 'Materials'; model = 'Models'; hdri = 'HDR environments'; character = 'Characters'; animation = 'Animation libraries' }[$kind]
     $group = @($sorted | Where-Object { $_.kind -eq $kind })
     $lines.Add("## $title ($($group.Count))")
     $lines.Add('')
@@ -900,11 +1124,14 @@ foreach ($file in $unreferenced) {
 
 $all = Get-ChildItem -LiteralPath $Root -Recurse -File
 $total = ($all | Measure-Object Length -Sum).Sum
-foreach ($kind in 'material', 'model', 'hdri') {
+foreach ($kind in 'material', 'model', 'hdri', 'character', 'animation') {
     Write-Host ("{0,-9} {1,3}" -f $kind, @($sorted | Where-Object { $_.kind -eq $kind }).Count)
 }
 Write-Host ("Library: {0} files, {1:N1} MiB in {2}" -f $all.Count, ($total / 1MB), $Root)
 if ($failures.Count -gt 0) {
     Write-Warning "$($failures.Count) curated assets were skipped:`n  $($failures -join "`n  ")"
     exit 1
+}
+} finally {
+    foreach ($pack in $opened.Values) { $pack.Zip.Dispose() }
 }
