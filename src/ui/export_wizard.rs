@@ -164,6 +164,7 @@ pub struct Form {
     pub width: u32,
     pub height: u32,
     pub graphics: Quality,
+    pub latency: export::latency::Settings,
     /// Folder that will contain the game's output folder.
     pub parent: String,
 }
@@ -179,6 +180,7 @@ impl Form {
             width: 1280,
             height: 720,
             graphics: Quality::High,
+            latency: Default::default(),
             parent: String::new(),
         }
     }
@@ -526,6 +528,7 @@ fn begin(ctx: &egui::Context, session: &mut Session, input: &Input) {
             window_size: [form.width, form.height],
             fullscreen: form.fullscreen,
             graphics: form.graphics,
+            latency: form.latency,
             version: form.version.trim().to_owned(),
         },
         additional_scenes: form.extra_scenes().into_iter().map(PathBuf::from).collect(),
@@ -656,6 +659,7 @@ fn game_page(ui: &mut egui::Ui, session: &mut Session, input: &Input) {
                 });
             ui.end_row();
         });
+    super::preferences::latency_ui(ui, &mut form.latency);
     ui.add_space(theme::SPACE_S);
     ui.label(RichText::new("Additional scenes").color(theme::TEXT_MUTED));
     let others: Vec<_> = scenes

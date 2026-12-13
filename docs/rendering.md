@@ -48,3 +48,23 @@ The Profiler shows per-pass GPU timings on devices that support timestamp querie
 - `--capture OUT.png` writes an offscreen viewport PNG and exits. Set `--capture-size WxH` and `--frames N` to override 1280×720 and 30 frames. Each dimension can be 16–8192 pixels. The frame count can be 1–10,000. Use `--view EX,EY,EZ,TX,TY,TZ` to set the camera.
 
 Source entry points are [graphics settings](../src/graphics.rs), [post settings](../src/post.rs), [post passes](../src/postfx.rs), [AO](../src/ao.rs), [shadows](../src/shadow.rs), [environments](../src/environment.rs), [renderer](../src/render.rs) and [launch parsing](../src/launch.rs).
+
+## Frame pacing
+
+Editor preferences and the export wizard offer an FPS cap of Off, 30, 60, 120,
+144, or a custom rate. Editor changes apply on restart. Exports save the
+settings in the game manifest. Older manifests default to Off for both options.
+
+The CPU limiter sleeps and then spins briefly at the start of `App::update`, and the
+Anti-Lag 2 INPUT marker is sent there. eframe collects window events before
+`update`, so this is close to, not exactly at, input sampling. eframe has no
+pre-present callback, so the PRESENT marker is sent from `App::clear_color`, which
+eframe calls once per painted frame after tessellation and before egui-wgpu
+submits and presents. The marker therefore precedes the egui render pass
+encoding by a small margin. The Anti-Lag 2 control appears when the Vulkan
+device enables VK_AMD_anti_lag.
+With Anti-Lag 2 active, the driver handles the FPS cap. VSync can still limit
+presentation to the display refresh rate.
+
+To measure the CPU limiter over 120 frame intervals with simulated work, run
+`cargo test --locked benchmark_60_fps -- --ignored --nocapture`.
