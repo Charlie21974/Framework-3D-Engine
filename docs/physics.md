@@ -13,7 +13,13 @@ Play builds a Rapier world from the scene. Physics accumulates elapsed time and 
 
 ## Character movement and camera
 
-Place the capsule centre half the **Height** above the ground. The first controller receives input. It accelerates and brakes on the ground, steers more slowly in the air and follows descending steps. Space works for about 100 ms after leaving an edge or 120 ms before landing. **Slope limit** and **Step height** govern climbing.
+The entity position is the capsule centre, including for spawns and teleports. Place it half the **Height** above the ground. For a model whose origin is at its feet, put the controller on a parent with unit scale and offset the model child down by half the capsule height (0.9 m for the default 1.8 m capsule).
+
+On Play or teleport, if the capsule starts partly inside solid ground, the controller lifts it onto the surface when there is enough headroom. It limits the lift to one capsule height. Sensors do not count as ground. A capsule placed in midair falls normally.
+
+Changing **Height** during play moves the centre so the capsule grows or shrinks from the feet. **Eye height** is measured from the feet. The controller leaves child transforms alone, so adjust the model offset if you change the capsule height. Leave room above the character when increasing height.
+
+The first controller receives input. It accelerates and brakes on the ground and steers more slowly in the air. Space works for about 100 ms after leaving an edge or 120 ms before landing. **Slope limit** controls how steep a slope the character can climb. **Step height** controls upward steps. The controller follows short descents with a fixed 0.17 m ground snap and falls under gravity over larger drops.
 
 In third person the body turns toward movement independently of the view. Scroll to zoom. **Shoulder offset** moves the camera right in metres, or left for negative values. The camera follows smoothly, pulls in against solid colliders and eases back out. First person uses the eye position directly.
 

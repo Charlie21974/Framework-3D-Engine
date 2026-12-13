@@ -292,6 +292,244 @@ fn prismatic_motor_and_fixed_joint_hold() {
     assert!(harness.position(welded).distance(Vec3::new(0.0, 6.0, 0.0)) < 0.02);
 }
 
+fn standing_player(mut scene: Scene, surface: f32) -> (Harness, u32) {
+    let id = add(
+        &mut scene,
+        None,
+        Vec3::Y * (surface + 1.0),
+        Vec3::ONE,
+        None,
+        &[(CHARACTER, json!({"camera":"first_person"}))],
+    );
+    let mut h = Harness::new(scene);
+    h.run(0.5);
+    (h, id)
+}
+
+fn check_character_edits(scene: Scene, surface: f32) {
+    let (mut h, id) = standing_player(scene, surface);
+    for (height, step_height) in [(2.6, 0.35), (1.2, 0.35), (1.2, 1.0), (1.2, 0.1)] {
+        let player = h.scene.entities.iter_mut().find(|e| e.id == id).unwrap();
+        player.components.get_mut(CHARACTER).unwrap()["height"] = json!(height);
+        player.components.get_mut(CHARACTER).unwrap()["step_height"] = json!(step_height);
+        for tick in 0..180 {
+            h.call(Some(STEP));
+            let state = &h.sim().characters[0];
+            assert_eq!(state.data.height, height);
+            assert_eq!(state.data.step_height, step_height);
+            let feet = state.feet().y;
+            assert!(
+                (feet - surface).abs() <= 0.03,
+                "height {height}, step {step_height}, tick {tick}, feet {feet}"
+            );
+            assert!(
+                state.grounded,
+                "lost ground at tick {tick}, height {height}"
+            );
+            assert!((h.position(id).y - height * 0.5 - surface).abs() <= 0.03);
+            assert!((h.camera.eye().y - surface - 1.6).abs() <= 0.03);
+        }
+    }
+    let start = h.sim().characters[0].feet().y;
+    h.input.pressed.insert("space".into());
+    h.run(0.4);
+    assert!(h.sim().characters[0].feet().y > start + 0.9);
+    h.run(1.0);
+    assert!(h.sim().characters[0].grounded);
+    assert!((h.sim().characters[0].feet().y - start).abs() < 0.03);
+}
+
+#[test]
+fn character_edits_keep_feet_on_box() {
+    let mut scene = Scene::empty();
+    ground(&mut scene);
+    check_character_edits(scene, 0.0);
+}
+
+fn flat_heightfield() -> Scene {
+    use crate::terrain::{Heightfield, Terrain};
+    use glam::Vec2;
+    let field = Heightfield::from_fn(
+        [33, 17],
+        Vec2::new(32.0, 16.0),
+        Vec2::new(-8.0, -6.0),
+        |_| 2.5,
+    );
+    let mut scene = Scene::empty();
+    scene.terrain = Some(std::sync::Arc::new(Terrain::new(field, 16, 1, 1)));
+    scene
+}
+
+#[test]
+fn character_edits_keep_feet_on_heightfield() {
+    check_character_edits(flat_heightfield(), 2.5);
+}
+
+fn spawn_character(mut scene: Scene, centre: f32) -> (Harness, u32) {
+    // The edit-time centre was set for a 1.8 m capsule before increasing Height.
+    let id = add(
+        &mut scene,
+        None,
+        Vec3::Y * centre,
+        Vec3::ONE,
+        None,
+        &[(CHARACTER, json!({"height": 2.6}))],
+    );
+    (Harness::new(scene), id)
+}
+
+fn assert_spawn_resting(mut h: Harness, id: u32, surface: f32) {
+    for tick in 0..180 {
+        h.call(Some(STEP));
+        let state = &h.sim().characters[0];
+        let feet = state.feet().y;
+        assert!((feet - surface).abs() <= 0.03, "tick {tick}, feet {feet}");
+        assert!(
+            (h.position(id).y - 1.3 - surface).abs() <= 0.03,
+            "tick {tick}, visible centre {}",
+            h.position(id).y
+        );
+        assert!(state.grounded, "tick {tick}");
+    }
+}
+
+#[test]
+fn character_spawn_corrects_overlap_on_box_and_heightfield() {
+    let mut scene = Scene::empty();
+    ground(&mut scene);
+    for (scene, surface) in [(scene, 0.0), (flat_heightfield(), 2.5)] {
+        let (h, id) = spawn_character(scene, surface + 0.9);
+        assert_spawn_resting(h, id, surface);
+    }
+}
+
+#[test]
+fn character_spawn_stays_below_low_ceiling() {
+    let mut scene = Scene::empty();
+    ground(&mut scene);
+    add(
+        &mut scene,
+        None,
+        Vec3::Y * 2.8,
+        Vec3::new(6.0, 0.2, 6.0),
+        Some(MeshKind::Cube),
+        &[(COLLIDER, json!({"shape":"box"}))],
+    );
+    let (h, id) = spawn_character(scene, 0.9);
+    assert_spawn_resting(h, id, 0.0);
+}
+
+#[test]
+fn character_spawn_falls_through_sensor_and_recovers_on_teleport() {
+    let mut scene = Scene::empty();
+    ground(&mut scene);
+    add(
+        &mut scene,
+        None,
+        Vec3::Y * 2.1,
+        Vec3::new(6.0, 0.4, 6.0),
+        Some(MeshKind::Cube),
+        &[(COLLIDER, json!({"shape":"box", "sensor":true}))],
+    );
+    let (mut h, id) = spawn_character(scene, 3.3);
+    h.call(Some(STEP));
+    assert!((1.99..2.0).contains(&h.sim().characters[0].feet().y));
+    h.run(0.3);
+    assert!((1.0..1.9).contains(&h.sim().characters[0].feet().y));
+    h.run(0.7);
+    assert!(h.sim().characters[0].feet().y.abs() <= 0.03);
+    h.requests.push(Request::Teleport {
+        entity: id,
+        position: Vec3::new(1.0, 0.9, 0.0),
+    });
+    h.call(Some(0.0));
+    assert!((h.position(id).x - 1.0).abs() < 0.001);
+    assert_spawn_resting(h, id, 0.0);
+}
+
+#[test]
+fn character_step_height_controls_quarter_metre_climb() {
+    for step in [0.35, 0.1] {
+        let mut scene = Scene::empty();
+        ground(&mut scene);
+        add(
+            &mut scene,
+            None,
+            Vec3::new(3.0, 0.125, 0.0),
+            Vec3::new(3.0, 0.25, 4.0),
+            Some(MeshKind::Cube),
+            &[(COLLIDER, json!({"shape":"box"}))],
+        );
+        let (mut h, id) = standing_player(scene, 0.0);
+        let player = h.scene.entities.iter_mut().find(|e| e.id == id).unwrap();
+        player.components.get_mut(CHARACTER).unwrap()["step_height"] = json!(step);
+        h.input.held.insert("d".into());
+        h.run(0.8);
+        let feet = h.sim().characters[0].feet();
+        if step > 0.25 {
+            assert!(feet.x > 2.0 && (feet.y - 0.25).abs() <= 0.03, "{feet}");
+        } else {
+            assert!(
+                (1.0..1.5).contains(&feet.x) && feet.y.abs() <= 0.03,
+                "{feet}"
+            );
+        }
+    }
+}
+
+#[test]
+fn character_large_step_setting_does_not_snap_down_a_ledge() {
+    let mut scene = Scene::empty();
+    ground(&mut scene);
+    add(
+        &mut scene,
+        None,
+        Vec3::new(-1.0, 0.4, 0.0),
+        Vec3::new(4.0, 0.8, 4.0),
+        Some(MeshKind::Cube),
+        &[(COLLIDER, json!({"shape":"box"}))],
+    );
+    let (mut h, id) = standing_player(scene, 0.8);
+    let player = h.scene.entities.iter_mut().find(|e| e.id == id).unwrap();
+    player.components.get_mut(CHARACTER).unwrap()["step_height"] = json!(1.0);
+    h.input.held.insert("d".into());
+    for _ in 0..60 {
+        let before = h.sim().characters[0].feet();
+        h.call(Some(STEP));
+        let after = h.sim().characters[0].feet();
+        assert!(before.y - after.y < 0.2, "{before} to {after}");
+    }
+    let feet = h.sim().characters[0].feet();
+    assert!(feet.x > 2.0 && feet.y.abs() <= 0.03, "{feet}");
+}
+
+#[test]
+fn character_tracks_walkable_slope_in_both_directions() {
+    let mut scene = Scene::empty();
+    ground(&mut scene);
+    let angle = 25_f32.to_radians();
+    scene.entities[0].transform.rotation = Vec3::Z * angle.to_degrees();
+    let (mut h, _) = standing_player(scene, 0.1);
+    let start = h.sim().characters[0].feet();
+    for key in ["d", "a"] {
+        h.input.held.clear();
+        h.input.held.insert(key.into());
+        let before = h.sim().characters[0].feet();
+        for tick in 0..60 {
+            h.call(Some(STEP));
+            let state = &h.sim().characters[0];
+            let feet = state.feet();
+            assert!(state.grounded, "{key} tick {tick}, {feet}");
+            assert!(
+                (feet.y - start.y - (feet.x - start.x) * angle.tan()).abs() < 0.01,
+                "{key} tick {tick}, {feet}"
+            );
+        }
+        let rise = h.sim().characters[0].feet().y - before.y;
+        assert!(if key == "d" { rise > 1.0 } else { rise < -1.0 }, "{rise}");
+    }
+}
+
 fn walk_scene() -> (Scene, u32) {
     let mut scene = Scene::empty();
     ground(&mut scene);
