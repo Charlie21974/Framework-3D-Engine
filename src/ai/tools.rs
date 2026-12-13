@@ -671,6 +671,8 @@ fn graphics_schema() -> Value {
     object(
         json!({
             "aa": {"enum": ["Off", "Fxaa", "Msaa", "Hybrid", "Taa"]},
+            "upscaler": {"enum": ["Off", "FsrNativeAa", "FsrQuality", "FsrBalanced", "FsrPerformance"]},
+            "fsr_sharpness": {"type": "number", "minimum": 0.0, "maximum": 1.0},
             "shadows": {"type": "boolean"},
             "shadow_size": {"enum": [1024, 2048, 4096]},
             "shadow_softness": {"type": "number", "minimum": 0.6, "maximum": 3.0},

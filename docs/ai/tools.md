@@ -1088,12 +1088,14 @@ Change graphics settings in the running editor (use --live). Omitted fields keep
 | `aa` | enum: "Off", "Fxaa", "Msaa", "Hybrid", "Taa" | no |  |
 | `adaptive` | boolean | no | Adaptive resolution. |
 | `culling` | boolean | no |  |
+| `fsr_sharpness` | number (0.0..1.0) | no |  |
 | `lod` | boolean | no |  |
 | `resolution` | number (0.5..1.0) | no | Render scale (maximum scale when adaptive). |
 | `shadow_size` | enum: 1024, 2048, 4096 | no |  |
 | `shadow_softness` | number (0.6..3.0) | no |  |
 | `shadows` | boolean | no |  |
 | `target_fps` | number (30..360) | no |  |
+| `upscaler` | enum: "Off", "FsrNativeAa", "FsrQuality", "FsrBalanced", "FsrPerformance" | no |  |
 
 <details><summary>Input schema</summary>
 
@@ -1116,6 +1118,11 @@ Change graphics settings in the running editor (use --live). Omitted fields keep
     },
     "culling": {
       "type": "boolean"
+    },
+    "fsr_sharpness": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "type": "number"
     },
     "lod": {
       "type": "boolean"
@@ -1145,6 +1152,15 @@ Change graphics settings in the running editor (use --live). Omitted fields keep
       "maximum": 360,
       "minimum": 30,
       "type": "number"
+    },
+    "upscaler": {
+      "enum": [
+        "Off",
+        "FsrNativeAa",
+        "FsrQuality",
+        "FsrBalanced",
+        "FsrPerformance"
+      ]
     }
   },
   "required": [],
