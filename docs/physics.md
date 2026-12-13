@@ -13,11 +13,13 @@ Play builds a Rapier world from the scene. Physics accumulates elapsed time and 
 
 ## Character movement and camera
 
-The entity position is the capsule centre, including for spawns and teleports. Place it half the **Height** above the ground. For a model whose origin is at its feet, put the controller on a parent with unit scale and offset the model child down by half the capsule height (0.9 m for the default 1.8 m capsule).
+Add **Character controller** to the model root. At simulation build, the engine aligns the bottom of the capsule with the lowest point of the entity's mesh and all nested mesh parts, including their world scale and transforms. A model with its origin at its feet can be placed directly on the ground. A centred 1.8 m model stands with its origin 0.9 m above the ground. Props below the feet also count toward the model bottom.
+
+If the entity and its descendants have no mesh geometry, the entity position is the capsule centre. Place it half the **Height** above the ground. Teleports always target the entity origin.
 
 On Play or teleport, if the capsule starts partly inside solid ground, the controller lifts it onto the surface when there is enough headroom. It limits the lift to one capsule height. Sensors do not count as ground. A capsule placed in midair falls normally.
 
-Changing **Height** during play moves the centre so the capsule grows or shrinks from the feet. **Eye height** is measured from the feet. The controller leaves child transforms alone, so adjust the model offset if you change the capsule height. Leave room above the character when increasing height.
+Changing **Height** during play grows or shrinks the capsule from the feet while the model stays planted. **Eye height** is measured from the feet. Leave room above the character when increasing height.
 
 The first controller receives input. It accelerates and brakes on the ground and steers more slowly in the air. Space works for about 100 ms after leaving an edge or 120 ms before landing. **Slope limit** controls how steep a slope the character can climb. **Step height** controls upward steps. The controller follows short descents with a fixed 0.17 m ground snap and falls under gravity over larger drops.
 

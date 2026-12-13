@@ -8,7 +8,40 @@ use super::{
     components::{CameraMode, Character},
     convert::{from_rapier, to_rapier},
 };
-use crate::{camera::Camera, runtime::Input};
+use crate::{camera::Camera, geometry::Geometry, runtime::Input, scene::Scene};
+
+/// Signed distance from the entity origin to the capsule centre. Imported models
+/// often have a mesh-less root and place their geometry on nested parts.
+pub fn mesh_anchor(scene: &Scene, geometry: &Geometry, root: u32, height: f32) -> f32 {
+    let origin = scene.world_matrix(root).w_axis.y;
+    let mut bottom = f32::INFINITY;
+    for entity in &scene.entities {
+        let Some(kind) = entity.mesh else { continue };
+        // Bound the walk even for malformed cyclic hierarchies.
+        let belongs = std::iter::successors(Some(entity), |node| {
+            node.parent.and_then(|id| scene.entity(id))
+        })
+        .take(scene.entities.len())
+        .any(|node| node.id == root);
+        if !belongs {
+            continue;
+        }
+        let Some(mesh) = geometry.mesh(kind) else {
+            continue;
+        };
+        // Only the world Y row is needed, including inherited scale and rotation.
+        let y = scene.world_matrix(entity.id).row(1);
+        for vertex in &mesh.vertices {
+            let point = Vec3::from(vertex.position);
+            bottom = bottom.min(y.truncate().dot(point) + (y.w - origin));
+        }
+    }
+    if bottom.is_finite() {
+        bottom + height * 0.5
+    } else {
+        0.0
+    }
+}
 
 /// Mass used to push dynamic bodies and to turn impulses into velocity.
 pub const MASS: f32 = 80.0;
@@ -45,6 +78,8 @@ pub struct CharacterState {
     pub data: Character,
     /// Capsule center.
     pub position: Vec3,
+    /// World Y offset from the scene origin of this entity to its capsule centre.
+    pub anchor: f32,
     pub yaw: f32,
     pub pitch: f32,
     pub vertical: f32,
@@ -65,7 +100,7 @@ pub struct CharacterState {
 }
 
 impl CharacterState {
-    pub fn new(entity: u32, data: Character, position: Vec3, rotation: Quat) -> Self {
+    pub fn new(entity: u32, data: Character, position: Vec3, rotation: Quat, anchor: f32) -> Self {
         let forward = rotation * Vec3::NEG_Z;
         let yaw = if forward.x.abs() + forward.z.abs() > 1e-4 {
             (-forward.x).atan2(-forward.z)
@@ -80,7 +115,8 @@ impl CharacterState {
                 CameraMode::ThirdPerson => -0.22,
             },
             data,
-            position,
+            position: position + Vec3::Y * anchor,
+            anchor,
             yaw,
             vertical: 0.0,
             push: Vec3::ZERO,
@@ -182,8 +218,11 @@ impl CharacterState {
     }
 
     pub fn carry_over(&mut self, old: &Self) {
-        // The scene stores the centre. Grow or shrink above the same feet.
-        self.position.y += (self.data.height - old.data.height) * 0.5;
+        // The new anchor already includes the new height for a model. Start
+        // from the previous feet to avoid applying the height change twice.
+        if self.data.height != old.data.height || self.anchor != old.anchor {
+            self.position.y = old.feet().y + self.data.height * 0.5;
+        }
         self.yaw = old.yaw;
         self.pitch = old.pitch;
         self.vertical = old.vertical;
@@ -215,7 +254,7 @@ impl CharacterState {
         self.grace = 0.0;
         self.buffer = 0.0;
         self.velocity = Vec3::ZERO;
-        self.position = position;
+        self.position = position + Vec3::Y * self.anchor;
         self.vertical = 0.0;
         self.push = Vec3::ZERO;
     }
@@ -262,7 +301,8 @@ impl CharacterState {
     }
 
     pub fn camera(&mut self, world: &rp::PhysicsWorld, position: Vec3, dt: f32) -> Camera {
-        let eye = position + Vec3::Y * (self.data.eye_height - self.data.height * 0.5);
+        let eye =
+            position + Vec3::Y * (self.anchor - self.data.height * 0.5 + self.data.eye_height);
         let look = Vec3::new(
             -self.yaw.sin() * self.pitch.cos(),
             self.pitch.sin(),
@@ -410,7 +450,7 @@ mod tests {
     use crate::physics::STEP;
 
     fn player() -> CharacterState {
-        CharacterState::new(1, Character::default(), Vec3::ZERO, Quat::IDENTITY)
+        CharacterState::new(1, Character::default(), Vec3::ZERO, Quat::IDENTITY, 0.0)
     }
 
     #[test]

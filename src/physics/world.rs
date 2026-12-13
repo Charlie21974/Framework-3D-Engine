@@ -32,7 +32,8 @@ const INTERACTOR_SPEED: f32 = 0.1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkKind {
     Body(BodyType),
-    Character,
+    /// Stable index into Sim::characters, independent of link depth sorting.
+    Character(usize),
 }
 
 /// One scene entity driven by (or driving) a rapier body.
@@ -102,7 +103,7 @@ impl Sim {
             last_steps: 0,
             last_step_seconds: 0.0,
         };
-        sim.add_bodies(scene, log);
+        sim.add_bodies(scene, geometry, log);
         sim.add_colliders(scene, geometry, log);
         if let Some(terrain) = &sim.terrain {
             // Rapier stores Z rows in column-major order, the engine stores X first.
@@ -127,7 +128,7 @@ impl Sim {
         sim
     }
 
-    fn add_bodies(&mut self, scene: &Scene, log: &mut Vec<String>) {
+    fn add_bodies(&mut self, scene: &Scene, geometry: &Geometry, log: &mut Vec<String>) {
         for entity in &scene.entities {
             let character = entity.component::<data::Character>(data::CHARACTER);
             let body = entity.component::<data::RigidBody>(data::RIGIDBODY);
@@ -149,14 +150,22 @@ impl Sim {
                             entity.name
                         ));
                     }
-                    let mut state = CharacterState::new(entity.id, character, position, rotation);
+                    let anchor =
+                        character::mesh_anchor(scene, geometry, entity.id, character.height);
+                    let mut state =
+                        CharacterState::new(entity.id, character, position, rotation, anchor);
                     let builder = rp::RigidBodyBuilder::kinematic_position_based()
-                        .pose(pose(position, state.rotation()));
+                        .pose(pose(state.position, state.rotation()));
                     let handle = self.world.insert_body(builder);
                     let collider = self.world.insert_collider(state.collider(), Some(handle));
                     self.colliders.insert(collider, entity.id);
                     self.bodies.insert(entity.id, handle);
-                    self.push_link(scene, entity.id, handle, LinkKind::Character);
+                    self.push_link(
+                        scene,
+                        entity.id,
+                        handle,
+                        LinkKind::Character(self.characters.len()),
+                    );
                     state.handle = handle;
                     self.characters.push(state);
                     continue;
@@ -200,8 +209,8 @@ impl Sim {
         handle: rp::RigidBodyHandle,
         kind: LinkKind,
     ) {
-        let (_, rotation, position) = world_parts(scene, entity);
-        let pose = (position, rotation);
+        // Interpolate body poses. Convert centres to entity origins only at write-back.
+        let pose = from_pose(self.world.bodies[handle].position());
         self.links.push(Link {
             entity,
             handle,
@@ -440,8 +449,9 @@ impl Sim {
                 .iter()
                 .find(|c| c.entity == character.entity)
             {
+                let built_position = character.position;
                 character.carry_over(old);
-                if character.data.height != old.data.height {
+                if character.position != built_position {
                     // Resize instantly, without interpolating from the old centre or
                     // giving the kinematic body an artificial vertical velocity.
                     Self::place_character(&mut next.world, &mut next.links, character);
@@ -500,15 +510,19 @@ impl Sim {
             return;
         }
         if let Some(handle) = self.bodies.get(&entity).copied() {
+            let position =
+                if let Some(character) = self.characters.iter_mut().find(|c| c.entity == entity) {
+                    character.teleport(position);
+                    character.position
+                } else {
+                    position
+                };
             let body = &mut self.world.bodies[handle];
             body.set_translation(to_rapier(position), true);
             if body.is_kinematic() {
                 body.set_next_kinematic_translation(to_rapier(position));
             }
             let rotation = rot_from_rapier(*body.rotation());
-            if let Some(character) = self.characters.iter_mut().find(|c| c.entity == entity) {
-                character.teleport(position);
-            }
             if let Some(link) = self.links.iter_mut().find(|link| link.entity == entity) {
                 let pose = (position, rotation);
                 (link.prev, link.curr, link.from) = (pose, pose, pose);
@@ -694,13 +708,12 @@ impl Sim {
     /// Write interpolated poses of dynamic bodies and characters, parents first.
     pub fn write_back(&mut self, scene: &mut Scene, alpha: f32) {
         for link in &mut self.links {
-            if !matches!(
-                link.kind,
-                LinkKind::Body(BodyType::Dynamic) | LinkKind::Character
-            ) {
-                continue;
-            }
-            let position = link.prev.0.lerp(link.curr.0, alpha);
+            let anchor = match link.kind {
+                LinkKind::Character(index) => self.characters[index].anchor,
+                LinkKind::Body(BodyType::Dynamic) => 0.0,
+                _ => continue,
+            };
+            let position = link.prev.0.lerp(link.curr.0, alpha) - Vec3::Y * anchor;
             let rotation = link.prev.1.slerp(link.curr.1, alpha).normalize();
             if !link.has_parent && link.written == Some((position, rotation)) {
                 continue;
@@ -717,7 +730,7 @@ impl Sim {
                 continue;
             };
             let moving = match link.kind {
-                LinkKind::Character => false,
+                LinkKind::Character(_) => false,
                 LinkKind::Body(BodyType::Fixed) => false,
                 LinkKind::Body(BodyType::Dynamic) => {
                     !body.is_sleeping() && from_rapier(body.linvel()).length() > INTERACTOR_SPEED

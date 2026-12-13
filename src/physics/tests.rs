@@ -27,9 +27,13 @@ struct Harness {
 
 impl Harness {
     fn new(scene: Scene) -> Self {
+        Self::with_geometry(scene, Geometry::new())
+    }
+
+    fn with_geometry(scene: Scene, geometry: Geometry) -> Self {
         let mut harness = Self {
             scene,
-            geometry: Geometry::new(),
+            geometry,
             camera: Camera::default(),
             input: Input::default(),
             requests: Vec::new(),
@@ -530,6 +534,133 @@ fn character_tracks_walkable_slope_in_both_directions() {
     }
 }
 
+fn feet_mesh() -> (Geometry, MeshKind) {
+    let mut geometry = Geometry::new();
+    let kind = MeshKind::Imported { asset: 7, part: 0 };
+    let cube = geometry.mesh(MeshKind::Cube).unwrap();
+    let mut mesh = crate::geometry::Mesh {
+        vertices: cube.vertices.clone(),
+        indices: cube.indices.clone(),
+    };
+    for v in &mut mesh.vertices {
+        v.position[1] = (v.position[1] + 0.5) * 1.8;
+    }
+    geometry.meshes.push((kind, std::sync::Arc::new(mesh)));
+    (geometry, kind)
+}
+
+#[test]
+fn character_feet_mesh_stands_on_box_and_terrain_through_resize_and_teleport() {
+    let mut flat = Scene::empty();
+    ground(&mut flat);
+    for (mut scene, surface) in [(flat, 0.0), (flat_heightfield(), 2.5)] {
+        let (geometry, kind) = feet_mesh();
+        let id = add(
+            &mut scene,
+            None,
+            Vec3::Y * (surface + 1.0),
+            Vec3::ONE,
+            Some(kind),
+            &[(CHARACTER, json!({"camera":"first_person"}))],
+        );
+        let mut h = Harness::with_geometry(scene, geometry);
+        h.run(1.0);
+        let check = |h: &Harness| {
+            let origin = h.position(id);
+            assert!((origin.y - surface).abs() <= 0.03, "{origin}");
+            assert!(origin.distance(h.sim().characters[0].feet()) < 0.001);
+            assert!(origin.distance(h.sim().interactors[0].0) < 0.001);
+            assert!((h.camera.eye().y - origin.y - 1.6).abs() < 0.001);
+        };
+        check(&h);
+        let player = h.scene.entities.iter_mut().find(|e| e.id == id).unwrap();
+        player.components.get_mut(CHARACTER).unwrap()["height"] = json!(2.6);
+        h.call(Some(STEP));
+        check(&h);
+        let target = Vec3::new(2.0, surface + 2.0, 0.0);
+        h.requests.push(Request::Teleport {
+            entity: id,
+            position: target,
+        });
+        h.call(Some(0.0));
+        assert!(h.position(id).distance(target) < 0.001);
+        assert!(h.sim().characters[0].feet().distance(target) < 0.001);
+        h.run(1.0);
+        check(&h);
+    }
+}
+
+#[test]
+fn character_model_root_follows_lowest_nested_part() {
+    let (geometry, part) = feet_mesh();
+    for own_mesh in [None, Some(part)] {
+        let mut scene = flat_heightfield();
+        let root = add(
+            &mut scene,
+            None,
+            Vec3::Y * 3.5,
+            Vec3::splat(2.0),
+            own_mesh,
+            &[(CHARACTER, json!({}))],
+        );
+        add(
+            &mut scene,
+            Some(root),
+            Vec3::Y * 0.1,
+            Vec3::ONE,
+            Some(part),
+            &[],
+        );
+        let group = add(&mut scene, Some(root), Vec3::Y * 0.25, Vec3::ONE, None, &[]);
+        let foot = add(
+            &mut scene,
+            Some(group),
+            Vec3::NEG_Y * 0.45,
+            Vec3::ONE,
+            Some(part),
+            &[],
+        );
+        let mut h = Harness::with_geometry(
+            scene,
+            Geometry {
+                meshes: geometry.meshes.clone(),
+            },
+        );
+        h.run(1.0);
+        assert!((h.position(foot).y - 2.5).abs() <= 0.03);
+        assert!((h.position(root).y - 2.9).abs() <= 0.03);
+        assert!(h.position(foot).distance(h.sim().characters[0].feet()) < 0.001);
+    }
+}
+
+#[test]
+fn character_centred_mesh_uses_world_scale_and_meshless_keeps_centre() {
+    for mesh in [Some(MeshKind::Cube), None] {
+        let mut scene = Scene::empty();
+        ground(&mut scene);
+        let parent = add(
+            &mut scene,
+            None,
+            Vec3::ZERO,
+            Vec3::new(1.0, 2.0, 1.0),
+            None,
+            &[],
+        );
+        let id = add(
+            &mut scene,
+            Some(parent),
+            Vec3::Y * 0.6,
+            Vec3::new(1.0, 0.9, 1.0),
+            mesh,
+            &[(CHARACTER, json!({}))],
+        );
+        let mut h = Harness::new(scene);
+        h.run(1.0);
+        assert!((h.position(id).y - 0.9).abs() <= 0.03);
+        assert!(h.position(id).distance(h.sim().characters[0].position) < 0.001);
+    }
+}
+
 fn walk_scene() -> (Scene, u32) {
     let mut scene = Scene::empty();
     ground(&mut scene);
@@ -542,10 +673,11 @@ fn walk_scene() -> (Scene, u32) {
         Some(MeshKind::Cube),
         &[(COLLIDER, json!({"shape": "box"}))],
     );
+    // The unit cylinder's bottom starts 0.1 m above the floor.
     let player = add(
         &mut scene,
         None,
-        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.6, 0.0),
         Vec3::ONE,
         Some(MeshKind::Cylinder),
         &[(CHARACTER, json!({"speed": 4.0}))],
@@ -561,7 +693,7 @@ fn the_character_walks_and_is_blocked_by_walls() {
     harness.run(0.5);
     let standing = harness.position(player);
     assert!(
-        (standing.y - 0.9).abs() < 0.05,
+        (standing.y - 0.5).abs() < 0.05,
         "settles on its feet: {standing}"
     );
     assert!(harness.sim().characters[0].grounded);
@@ -599,9 +731,12 @@ fn the_character_walks_and_is_blocked_by_walls() {
         harness.input.pressed.clear();
         peak = peak.max(harness.position(player).y);
     }
-    assert!((peak - 0.9 - 1.1).abs() < 0.15, "jumps about 1.1 m: {peak}");
     assert!(
-        (harness.position(player).y - 0.9).abs() < 0.05,
+        (peak - standing.y - 1.1).abs() < 0.15,
+        "jumps about 1.1 m: {peak}"
+    );
+    assert!(
+        (harness.position(player).y - standing.y).abs() < 0.05,
         "lands again"
     );
 }
@@ -630,7 +765,7 @@ fn the_character_climbs_steps_but_not_walls_and_pushes_crates() {
     harness.run(0.8);
     let on_step = harness.position(player);
     assert!(
-        on_step.x > 2.7 && on_step.y > 1.05,
+        on_step.x > 2.7 && (on_step.y - 0.7).abs() < 0.05,
         "climbed the step: {on_step}"
     );
     // Turn around and walk into the crate.
