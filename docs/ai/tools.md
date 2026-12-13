@@ -1085,7 +1085,7 @@ Change graphics settings in the running editor (use --live). Omitted fields keep
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `aa` | enum: "Off", "Fxaa", "Msaa", "Hybrid" | no |  |
+| `aa` | enum: "Off", "Fxaa", "Msaa", "Hybrid", "Taa" | no |  |
 | `adaptive` | boolean | no | Adaptive resolution. |
 | `culling` | boolean | no |  |
 | `lod` | boolean | no |  |
@@ -1106,7 +1106,8 @@ Change graphics settings in the running editor (use --live). Omitted fields keep
         "Off",
         "Fxaa",
         "Msaa",
-        "Hybrid"
+        "Hybrid",
+        "Taa"
       ]
     },
     "adaptive": {

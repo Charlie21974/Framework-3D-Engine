@@ -6,9 +6,13 @@ Use **Graphics** to apply a quality preset or adjust individual settings. High i
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Low | FXAA | 2 × 1024² | 40 m | PCF / 8 | Off | Off | 0 |
 | Medium | 4× MSAA | 3 × 2048² | 60 m | PCF / 12 | Half / 2 × 4 | Off | 5 |
-| High | 4× MSAA + FXAA | 4 × 2048² | 80 m | PCSS / 16 | Half / 3 × 6 | 12 | 6 |
-| Ultra | 4× MSAA + FXAA | 4 × 3072² | 120 m | PCSS / 24 | Full / 3 × 8 | 16 | 7 |
-| Cinematic | 4× MSAA + FXAA | 4 × 4096² | 160 m | PCSS / 32 | Half / 4 × 12 | 24 | 8 |
+| High | TAA | 4 × 2048² | 80 m | PCSS / 16 | Half / 3 × 6 | 12 | 6 |
+| Ultra | TAA | 4 × 3072² | 120 m | PCSS / 24 | Full / 3 × 8 | 16 | 7 |
+| Cinematic | TAA | 4 × 4096² | 160 m | PCSS / 32 | Half / 4 × 12 | 24 | 8 |
+
+Temporal anti-aliasing (TAA) uses a 16-frame Halton sequence to shift the camera projection by less than half a pixel per axis. It combines single-sample HDR frames before exposure, bloom and tone mapping. The resolve rejects mismatched depths, clips history to the local YCoCg color range and lightly sharpens the display result. Resizing, switching presets or AA modes, reloading the scene and large camera jumps restart accumulation. FXAA, 4× MSAA and their combined mode remain available under Graphics.
+
+Motion vectors currently track camera movement. Independently moving objects, skinned characters and wind-blown vegetation rely on depth and color rejection and may leave short trails. Set `FRAMEWORK_DEBUG_VIEW=motion` before launch to visualize the previous pixel position minus the current one, excluding jitter. Gray indicates no motion. Red increases to the right and green increases downward, saturating at eight render pixels per frame. This view forces single-sample depth and bypasses post-processing. For still comparisons, `FRAMEWORK_DEBUG_VIEW=fxaa` forces FXAA while retaining the other preset settings.
 
 Sun shadows split the view into cascades. PCF filters the depth comparisons over a fixed world-space radius. PCSS searches for blockers first so shadows soften farther from the caster. Screen-space ambient occlusion (AO) uses depth to shade nearby surfaces. Contact shadows add short-range screen-space shadow detail. The first two cascades redraw every frame. Farther cascades alternate frames and keep the matrix they were drawn with, so distant moving shadows can trail by one frame.
 
@@ -16,7 +20,7 @@ Manual exposure uses EV100. Auto exposure meters the rendered scene and adapts o
 
 HDRI environments use equirectangular panoramas for the background and image-based lighting. Choose one in the [Library](asset-library.md) and adjust its rotation in the Atmosphere inspector. Enabling the [physical sky](sky.md) overrides the panorama.
 
-The Profiler shows per-pass GPU timings on devices that support timestamp queries. Timed work includes shadow cascades, depth prepass, forward shading, AO, AO denoising with contact shadows, exposure, bloom, tone mapping and FXAA with sharpening. The timings depend on which passes run. Editor frame intervals include work beyond the GPU passes.
+The Profiler shows per-pass GPU timings on devices that support timestamp queries. Timed work includes shadow cascades, depth prepass, forward shading, AO, AO denoising with contact shadows, motion vectors, TAA, exposure, bloom, tone mapping and FXAA with sharpening. The timings depend on which passes run. Editor frame intervals include work beyond the GPU passes.
 
 ## Command line
 

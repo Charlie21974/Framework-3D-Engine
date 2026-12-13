@@ -7,6 +7,7 @@ pub enum AntiAliasing {
     Fxaa,
     Msaa,
     Hybrid,
+    Taa,
 }
 
 impl AntiAliasing {
@@ -24,6 +25,7 @@ impl AntiAliasing {
             Self::Fxaa => "FXAA",
             Self::Msaa => "4× MSAA",
             Self::Hybrid => "4× MSAA + FXAA",
+            Self::Taa => "TAA",
         }
     }
 }
@@ -77,7 +79,7 @@ impl Quality {
             Self::Low => "FXAA, two 1024² shadow cascades, no AO or bloom",
             Self::Medium => "4× MSAA, three 2048² cascades, half-resolution AO, bloom",
             Self::High => {
-                "4× MSAA + FXAA, four 2048² cascades with contact-hardening shadows, AO, contact shadows"
+                "TAA, four 2048² cascades with contact-hardening shadows, AO, contact shadows"
             }
             Self::Ultra => "Four 3072² cascades, full-resolution AO, wider bloom",
             Self::Cinematic => "Four 4096² cascades and more shadow, AO and contact shadow samples",
@@ -148,7 +150,7 @@ impl Settings {
     pub fn preset(quality: Quality) -> Self {
         let mut settings = Self {
             quality,
-            aa: AntiAliasing::Hybrid,
+            aa: AntiAliasing::Taa,
             shadows: true,
             shadow_size: 2048,
             shadow_softness: 1.65,
@@ -178,9 +180,9 @@ impl Settings {
         let (aa, shadow_size, cascades, distance, filter, samples) = match quality {
             Quality::Low => (AntiAliasing::Fxaa, 1024, 2, 40.0, ShadowFilter::Pcf, 8),
             Quality::Medium => (AntiAliasing::Msaa, 2048, 3, 60.0, ShadowFilter::Pcf, 12),
-            Quality::High => (AntiAliasing::Hybrid, 2048, 4, 80.0, ShadowFilter::Pcss, 16),
-            Quality::Ultra => (AntiAliasing::Hybrid, 3072, 4, 120.0, ShadowFilter::Pcss, 24),
-            Quality::Cinematic => (AntiAliasing::Hybrid, 4096, 4, 160.0, ShadowFilter::Pcss, 32),
+            Quality::High => (AntiAliasing::Taa, 2048, 4, 80.0, ShadowFilter::Pcss, 16),
+            Quality::Ultra => (AntiAliasing::Taa, 3072, 4, 120.0, ShadowFilter::Pcss, 24),
+            Quality::Cinematic => (AntiAliasing::Taa, 4096, 4, 160.0, ShadowFilter::Pcss, 32),
         };
         let (ao, directions, steps, contact, contact_steps, bloom) = match quality {
             Quality::Low => (AmbientOcclusion::Off, 2, 4, false, 8, 0),
@@ -295,6 +297,7 @@ fn advanced_ui(ui: &mut Ui, graphics: &mut Settings) {
             AntiAliasing::Fxaa,
             AntiAliasing::Msaa,
             AntiAliasing::Hybrid,
+            AntiAliasing::Taa,
         ] {
             ui.selectable_value(&mut graphics.aa, aa, aa.label());
         }
@@ -377,6 +380,9 @@ mod tests {
             assert!(lower.bloom_mips <= higher.bloom_mips);
         }
         let low = tiers[0];
+        use AntiAliasing::{Fxaa, Msaa, Taa};
+        assert_eq!(tiers.map(|tier| tier.aa), [Fxaa, Msaa, Taa, Taa, Taa]);
+        assert!(!Taa.msaa() && !Taa.fxaa());
         assert!(!low.aa.msaa() && low.aa.fxaa());
         assert_eq!(low.ao, AmbientOcclusion::Off);
         assert!(!low.contact_shadows && low.bloom_mips == 0);
