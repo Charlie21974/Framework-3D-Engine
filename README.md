@@ -3,6 +3,10 @@
 Framework is a Rust 2024 desktop scene editor with an egui interface and a wgpu renderer.
 It edits versioned `.fw3d` scenes and opens legacy `.mosswood` scenes.
 
+## Download
+
+Windows builds are published on the [Releases page](https://github.com/Charlie21974/Framework-3D-Engine/releases) when available. Unzip and run `framework3d.exe`; Rust is not needed. The download includes the woodland showcase, characters and audio. The larger asset library is optional: run `tools/fetch_library.ps1` with PowerShell 7 (see [Asset library](docs/asset-library.md)).
+
 ## Build and run
 
 Install stable Rust, a native linker and a graphics driver. On Windows, use the MSVC Rust toolchain and C++ build tools. From the repository root, run:
@@ -70,3 +74,11 @@ cargo test --locked
 cargo run --locked -- docs --check
 git diff --check
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE). This covers the engine code. Third-party files keep their own terms: AMD FidelityFX binaries and headers ([licenses](licenses/)), and bundled assets (CC0, credited under [assets](assets/)).

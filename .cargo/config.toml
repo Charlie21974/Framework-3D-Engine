@@ -1,0 +1,4 @@
+# Link the C runtime into the executable so players and exported games do not need
+# the Visual C++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -100,7 +100,12 @@ pub fn resolve_model(path: &str) -> PathBuf {
     if path.is_absolute() || path.exists() {
         return path.to_owned();
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
+    // A downloaded engine keeps its assets beside the executable.
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(path)))
+        .filter(|beside| beside.exists())
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
 }
 
 fn animator_default() -> Value {
