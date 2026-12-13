@@ -19,6 +19,8 @@ pub struct GameManifest {
     pub fullscreen: bool,
     pub graphics: Quality,
     #[serde(default)]
+    pub frame_generation: bool,
+    #[serde(default)]
     pub latency: crate::latency::Settings,
     pub version: String,
 }
@@ -574,11 +576,29 @@ mod tests {
             start_scene: "demo.fw3d".into(),
             window_size: [640, 360],
             fullscreen: false,
+            frame_generation: false,
             latency: Default::default(),
             graphics: Quality::High,
             version: "1.0".into(),
         }
     }
+    #[test]
+    fn frame_generation_is_opt_in() {
+        let mut json = serde_json::to_value(game()).unwrap();
+        json.as_object_mut().unwrap().remove("frame_generation");
+        assert!(
+            !serde_json::from_value::<GameManifest>(json.clone())
+                .unwrap()
+                .frame_generation
+        );
+        json["frame_generation"] = true.into();
+        assert!(
+            serde_json::from_value::<GameManifest>(json)
+                .unwrap()
+                .frame_generation
+        );
+    }
+
     #[test]
     fn demo_export_manifest_and_detection() -> Result<()> {
         let dir = tempfile::tempdir()?;

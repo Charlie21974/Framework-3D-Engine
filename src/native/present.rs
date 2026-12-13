@@ -23,6 +23,7 @@ pub(super) struct Presenter {
     format: vk::SurfaceFormatKHR,
     mode: vk::PresentModeKHR,
     dirty: bool,
+    pub(super) generate: bool,
 }
 
 impl Presenter {
@@ -79,6 +80,7 @@ impl Presenter {
             format,
             mode,
             dirty: true,
+            generate: crate::gpu::capabilities().frame_generation,
         })
     }
 
@@ -90,7 +92,19 @@ impl Presenter {
         }
     }
 
-    pub(super) fn target(&mut self, size: [u32; 2]) -> Result<Option<&wgpu::Texture>> {
+    pub(super) fn target(
+        &mut self,
+        size: [u32; 2],
+        ready: bool,
+    ) -> Result<Option<(&wgpu::Texture, Option<&wgpu::Texture>)>> {
+        let generate = self.generate && ready;
+        if self
+            .chain
+            .as_ref()
+            .is_some_and(|c| c.ui().is_some() != generate)
+        {
+            self.dirty = true;
+        }
         if self.dirty || self.chain.as_ref().is_none_or(|c| c.size != size) {
             let g = &self.gpu;
             // SAFETY: physical device and surface belong to the same live instance.
@@ -143,17 +157,39 @@ impl Presenter {
                 .present_mode(self.mode)
                 .clipped(true);
             self.chain = None;
-            self.chain = Some(Chain::new(g.clone(), size, self.format(), &info)?);
+            self.chain = Some(
+                match Chain::new(g.clone(), size, self.format(), &info, generate) {
+                    Err(error) if generate => {
+                        eprintln!("Frame generation disabled: {error}");
+                        self.generate = false;
+                        Chain::new(g.clone(), size, self.format(), &info, false)?
+                    }
+                    result => result?,
+                },
+            );
             self.dirty = false;
         }
-        Ok(self.chain.as_ref().map(|c| &c.target))
+        Ok(self.chain.as_ref().map(|c| (&c.target, c.ui())))
     }
 
-    pub(super) fn present(&mut self, pacing: &FramePacing) -> Result<()> {
+    pub(super) fn present(
+        &mut self,
+        pacing: &FramePacing,
+        #[cfg(windows)] inputs: Option<&crate::render::fsr3::GenerationInputs>,
+    ) -> Result<()> {
         let chain = self.chain.as_mut().expect("target prepared before present");
-        self.dirty = match chain.copy_present(pacing) {
+        self.dirty = match chain.copy_present(
+            pacing,
+            #[cfg(windows)]
+            inputs,
+        ) {
             Ok(suboptimal) => suboptimal,
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => true,
+            Err(e) if chain.ui().is_some() => {
+                eprintln!("Frame generation disabled after presentation error: {e}");
+                self.generate = false;
+                true
+            }
             Err(e) => return Err(e.into()),
         };
         Ok(())
@@ -178,6 +214,8 @@ struct Chain {
     gpu: std::rc::Rc<Context>,
     size: [u32; 2],
     target: wgpu::Texture,
+    #[cfg(windows)]
+    generation: Option<crate::render::fsr3::Generation>,
     swapchain: vk::SwapchainKHR,
     images: Vec<vk::Image>,
     done: Vec<vk::Semaphore>,
@@ -188,13 +226,25 @@ struct Chain {
 }
 
 impl Chain {
+    fn ui(&self) -> Option<&wgpu::Texture> {
+        #[cfg(windows)]
+        {
+            self.generation.as_ref().map(|fg| &fg.ui)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
     fn new(
         gpu: std::rc::Rc<Context>,
         size: [u32; 2],
         format: wgpu::TextureFormat,
         info: &vk::SwapchainCreateInfoKHR<'_>,
+        generate: bool,
     ) -> Result<Self> {
-        let target = gpu.owner.create_texture(&wgpu::TextureDescriptor {
+        let desc = wgpu::TextureDescriptor {
             label: Some("Native game composite"),
             size: wgpu::Extent3d {
                 width: info.image_extent.width,
@@ -207,8 +257,21 @@ impl Chain {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
-        });
+        };
+        let target = gpu.owner.create_texture(&desc);
+        #[cfg(windows)]
+        let generation = if generate {
+            Some(crate::render::fsr3::Generation::new(
+                &gpu.owner,
+                info,
+                gpu.owner.create_texture(&desc),
+            )?)
+        } else {
+            None
+        };
         let mut c = Self {
+            #[cfg(windows)]
+            generation,
             gpu,
             size,
             target,
@@ -224,8 +287,15 @@ impl Chain {
         let d = &g.device;
         // SAFETY: same device and queue family throughout. Drop also handles partial initialization.
         unsafe {
-            c.swapchain = g.swap.create_swapchain(info, None)?;
-            c.images = g.swap.get_swapchain_images(c.swapchain)?;
+            if generate {
+                #[cfg(windows)]
+                {
+                    c.images = c.generation.as_ref().unwrap().images()?;
+                }
+            } else {
+                c.swapchain = g.swap.create_swapchain(info, None)?;
+                c.images = g.swap.get_swapchain_images(c.swapchain)?;
+            }
             for _ in &c.images {
                 c.done.push(d.create_semaphore(&Default::default(), None)?);
             }
@@ -247,26 +317,51 @@ impl Chain {
         Ok(c)
     }
 
-    fn copy_present(&self, pacing: &FramePacing) -> std::result::Result<bool, vk::Result> {
+    fn copy_present(
+        &mut self,
+        pacing: &FramePacing,
+        #[cfg(windows)] inputs: Option<&crate::render::fsr3::GenerationInputs>,
+    ) -> std::result::Result<bool, vk::Result> {
         let g = &self.gpu;
         let d = &g.device;
         // SAFETY: only the event loop submits to this queue. The fence covers the previous
         // acquire wait and pool use. Each present wait is consumed before that image returns.
         unsafe {
             d.wait_for_fences(&[self.fence], true, u64::MAX)?;
-            let (index, suboptimal) = g.swap.acquire_next_image(
-                self.swapchain,
-                u64::MAX,
-                self.acquired,
-                vk::Fence::null(),
-            )?;
+
             d.reset_command_pool(self.pool, vk::CommandPoolResetFlags::empty())?;
             d.begin_command_buffer(
                 self.cmd,
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
-            self.record_copy(self.images[index as usize]);
+            let ordinary = || {
+                g.swap.acquire_next_image(
+                    self.swapchain,
+                    u64::MAX,
+                    self.acquired,
+                    vk::Fence::null(),
+                )
+            };
+            #[cfg(windows)]
+            let (index, suboptimal) = if let Some(fg) = &mut self.generation {
+                fg.prepare(self.cmd, inputs.ok_or(vk::Result::ERROR_UNKNOWN)?)
+                    .map_err(|why| {
+                        eprintln!("FFX: {why}");
+                        vk::Result::ERROR_UNKNOWN
+                    })?;
+                fg.acquire(self.acquired)?
+            } else {
+                ordinary()?
+            };
+            #[cfg(not(windows))]
+            let (index, suboptimal) = ordinary()?;
+            self.record_copy(
+                *self
+                    .images
+                    .get(index as usize)
+                    .ok_or(vk::Result::ERROR_UNKNOWN)?,
+            );
             d.end_command_buffer(self.cmd)?;
             let done = [self.done[index as usize]];
             let acquire = [self.acquired];
@@ -278,6 +373,12 @@ impl Chain {
                 .signal_semaphores(&done);
             d.reset_fences(&[self.fence])?;
             d.queue_submit(g.queue, &[submit], self.fence)?;
+            #[cfg(windows)]
+            if let Some(fg) = &self.generation {
+                return fg
+                    .present(g.queue, &done, index, pacing)
+                    .map(|resized| resized || suboptimal);
+            }
             let chains = [self.swapchain];
             let indices = [index];
             let present = vk::PresentInfoKHR::default()
@@ -344,13 +445,27 @@ impl Chain {
             d.cmd_pipeline_barrier(
                 self.cmd,
                 Stage::TRANSFER,
-                Stage::BOTTOM_OF_PIPE,
+                if self.ui().is_some() {
+                    Stage::ALL_COMMANDS
+                } else {
+                    Stage::BOTTOM_OF_PIPE
+                },
                 Default::default(),
                 &[],
                 &[],
                 &[barrier
                     .old_layout(Layout::TRANSFER_DST_OPTIMAL)
-                    .new_layout(Layout::PRESENT_SRC_KHR)
+                    // FFX consumes the replacement buffer as a shader input.
+                    .new_layout(if self.ui().is_some() {
+                        Layout::SHADER_READ_ONLY_OPTIMAL
+                    } else {
+                        Layout::PRESENT_SRC_KHR
+                    })
+                    .dst_access_mask(if self.ui().is_some() {
+                        Access::SHADER_READ
+                    } else {
+                        Access::empty()
+                    })
                     .src_access_mask(Access::TRANSFER_WRITE)],
             );
         }
@@ -364,6 +479,8 @@ impl Drop for Chain {
         // calls accept null handles on partial initialization.
         unsafe {
             let _ = g.device.queue_wait_idle(g.queue);
+            #[cfg(windows)]
+            drop(self.generation.take());
             g.device.destroy_command_pool(self.pool, None);
             g.device.destroy_fence(self.fence, None);
             g.device.destroy_semaphore(self.acquired, None);

@@ -83,7 +83,7 @@ To measure the CPU limiter over 120 frame intervals with simulated work, run
 
 On Windows and Linux, set `FRAMEWORK3D_RUNNER=native` to opt an exported game
 into one present per rendered frame. The editor and default game path use eframe.
-There is no interpolation in this step.
+Games exported with frame generation enabled select this runner automatically.
 
 eframe 0.33 exposes only a test constructor for Frame. Share engine initialization
 via the egui context and RenderState, and pass a Frame only for editor dialogs
@@ -95,7 +95,7 @@ Use gpu::setup's existing device. Borrow the Vulkan surface from an unconfigured
 wgpu surface created from the window and own the swapchain in ash. Require
 presentation support on wgpu's queue family. Game queue submissions and raw
 submit/present calls run serially on the event-loop thread. Keep background
-workers off this queue. No second queue or ownership transfers are needed.
+workers off this queue. Ordinary 1:1 presentation needs only this queue.
 
 End the wgpu pass with an explicit COPY_SRC transition so its tracker agrees
 with Vulkan. On the same queue, wait for acquisition at TRANSFER, discard the
@@ -106,3 +106,40 @@ acquire semaphores only after their submission fence signals, and use one
 present semaphore per swapchain image so reacquisition protects reuse. Mark
 Anti-Lag INPUT before input and PRESENT immediately before queue present.
 Drain the queue on recreation or teardown and suspend drawing at zero size.
+
+### FSR 3.1 frame generation
+
+Enable **FSR 3.1 frame generation** in the export wizard to write
+`"frame_generation": true` to `game.json`. Missing or false leaves generation
+off. The wizard shows the reason when FSR 3.1 is unavailable. The exported
+game checks its own GPU and DLL at startup. The editor always uses eframe.
+
+The Windows path uses the bundled FidelityFX SDK 1.1.4 Vulkan DLL. It needs
+Vulkan 1.2, timeline semaphores, a presentation-capable graphics/compute
+family with four queues and an 8-bit UNORM storage-capable swapchain format.
+The [SDK implementation](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v1.1.4/sdk/src/backends/vk/FrameInterpolationSwapchain/FrameInterpolationSwapchainVK.cpp#L1496-L1510)
+requires distinct handles. Queue 0 stays with wgpu. Queues 1, 2 and 3 serve
+FFX compute, present and acquisition respectively. Asynchronous interpolation
+is disabled. The SDK owns the real swapchain and exposes replacement images,
+acquire and present functions. Its images end the copy in shader-read layout.
+On resize, drain outstanding work and recreate both FFX contexts. If setup
+or a checked FFX operation fails, the game logs the reason and falls back
+to ordinary presentation. Loading screens without scene inputs use 1:1.
+
+The game renders the viewport separately from the transparent, premultiplied
+egui HUD. FFX double-buffers the HUD internally and composites it over both
+real and generated frames. Only scene color enters interpolation. Prepare
+uses the same single-sample depth, previous-minus-current motion in render
+pixels, jitter and camera as temporal reconstruction. Camera cuts and size
+changes reset history. With upscaling off, TAA supplies native-resolution
+inputs. FSR 1 and FSR 3.1 use the selected ratio relative to native size.
+Native AA keeps native dimensions. Frame generation does not select an
+upscaler or change the simulation tick rate.
+
+The limiter and Anti-Lag markers apply once per rendered frame. The SDK
+present thread schedules the intermediate and real frames. Vulkan has no
+waitable swapchain here. A 60 FPS base cap targets 120 presents per second
+when rendering and display timing allow it. VSync and display refresh can
+limit what reaches the screen. The startup diagnostic after 120 rendered
+frames reads the SDK present counter, which can trail by an in-flight pair.
+It counts API presents, not physical scanouts.

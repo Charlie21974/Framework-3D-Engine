@@ -1949,6 +1949,9 @@ fn main() -> eframe::Result {
         ui::preferences::Preferences::load().latency
     };
     latency::set_running(latency);
+    let frame_generation = detected
+        .as_ref()
+        .is_some_and(|(_, game)| game.frame_generation);
     if let Some((dir, game)) = detected {
         title = game.name;
         fullscreen = game.fullscreen;
@@ -1988,7 +1991,7 @@ fn main() -> eframe::Result {
             descriptor
         });
         // On Vulkan, open the device ourselves to enable optional extensions (Anti-Lag 2).
-        if let Some(existing) = gpu::setup(setup) {
+        if let Some(existing) = gpu::setup(setup, frame_generation) {
             options.wgpu_options.wgpu_setup = existing;
         }
     }
@@ -1999,7 +2002,11 @@ fn main() -> eframe::Result {
         options.wgpu_options.present_mode = wgpu::PresentMode::AutoNoVsync;
     }
     #[cfg(any(target_os = "windows", target_os = "linux"))]
-    if launch.game.is_some() && std::env::var("FRAMEWORK3D_RUNNER").as_deref() == Ok("native") {
+    if frame_generation && !gpu::capabilities().vulkan {
+        eprintln!("Frame generation disabled: Vulkan initialization failed; using eframe");
+    } else if launch.game.is_some()
+        && (frame_generation || std::env::var("FRAMEWORK3D_RUNNER").as_deref() == Ok("native"))
+    {
         return native::run(
             options.viewport.with_title(title),
             options.wgpu_options.wgpu_setup,
