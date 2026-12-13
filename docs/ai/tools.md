@@ -1097,7 +1097,7 @@ Change graphics settings in the running editor (use --live). Omitted fields keep
 | `shadow_softness` | number (0.6..3.0) | no |  |
 | `shadows` | boolean | no |  |
 | `target_fps` | number (30..360) | no |  |
-| `upscaler` | enum: "Off", "FsrNativeAa", "FsrQuality", "FsrBalanced", "FsrPerformance" | no |  |
+| `upscaler` | enum: "Off", "FsrNativeAa", "FsrQuality", "FsrBalanced", "FsrPerformance", "Fsr3NativeAa", "Fsr3Quality", "Fsr3Balanced", "Fsr3Performance", "Fsr3UltraPerformance" | no |  |
 
 <details><summary>Input schema</summary>
 
@@ -1161,7 +1161,12 @@ Change graphics settings in the running editor (use --live). Omitted fields keep
         "FsrNativeAa",
         "FsrQuality",
         "FsrBalanced",
-        "FsrPerformance"
+        "FsrPerformance",
+        "Fsr3NativeAa",
+        "Fsr3Quality",
+        "Fsr3Balanced",
+        "Fsr3Performance",
+        "Fsr3UltraPerformance"
       ]
     }
   },

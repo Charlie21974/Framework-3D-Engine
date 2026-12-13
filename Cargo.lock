@@ -1255,6 +1255,7 @@ dependencies = [
  "image",
  "intel_tex_2",
  "kira",
+ "libloading",
  "meshopt",
  "rapier3d",
  "rayon",

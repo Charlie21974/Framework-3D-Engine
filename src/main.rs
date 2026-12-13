@@ -1979,13 +1979,14 @@ fn main() -> eframe::Result {
         let defaults = Arc::clone(&setup.device_descriptor);
         setup.device_descriptor = Arc::new(move |adapter| {
             let mut descriptor = defaults(adapter);
-            // Optional features: GPU timers, and BC texture compression where the adapter has it
+            // Optional features: GPU timers, 16-bit shaders (FSR 3.1 needs them where supported), and BC texture compression where the adapter has it
             // (uncompressed RGBA8 is the fallback). Indirect multi-draw for GPU-driven culling.
             descriptor.required_features |= adapter.features()
                 & (wgpu::Features::TIMESTAMP_QUERY
                     | wgpu::Features::TEXTURE_COMPRESSION_BC
                     | wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
-                    | wgpu::Features::INDIRECT_FIRST_INSTANCE);
+                    | wgpu::Features::INDIRECT_FIRST_INSTANCE
+                    | wgpu::Features::SHADER_F16);
             descriptor
         });
         // On Vulkan, open the device ourselves to enable optional extensions (Anti-Lag 2).

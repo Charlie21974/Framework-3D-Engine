@@ -436,6 +436,12 @@ impl PostProcess {
         });
     }
 
+    /// Adapted exposure state (`exposure.wgsl` `Exposure`; the linear multiplier at byte 4),
+    /// written by the exposure pass each frame. FSR 3.1 reads the previous frame's value.
+    pub fn exposure_state(&self) -> &wgpu::Buffer {
+        &self.exposure_state
+    }
+
     /// Uploads this frame's exposure, grading and display options.
     pub fn prepare(&mut self, queue: &wgpu::Queue, frame: &PostFrame) {
         let now = Instant::now();
