@@ -1186,7 +1186,7 @@ impl FrameworkEngine {
         if consumed {
             return;
         }
-        // Hold the right button: drag orbits; WASD (Q/E down/up, Shift faster) switches to fly
+        // Hold the right button: drag looks around; WASD (Q/E down/up, Shift faster) switches to fly
         // mode for the rest of the hold, where the mouse looks around the eye and the wheel
         // sets the fly speed. Characters own WASD while playing.
         let held = ctx.input(|i| i.pointer.secondary_down())
@@ -1218,8 +1218,9 @@ impl FrameworkEngine {
                 .fly(keys.0.normalize_or_zero() * self.fly_speed * boost * keys.2);
             ctx.request_repaint();
         } else if response.dragged_by(PointerButton::Secondary) {
+            // Free look: the camera turns in place instead of orbiting a pivot.
             let delta = response.drag_delta();
-            self.camera.orbit(Vec2::new(delta.x, delta.y));
+            self.camera.look(Vec2::new(delta.x, delta.y));
         }
         if response.dragged_by(PointerButton::Middle) {
             let delta = response.drag_delta();

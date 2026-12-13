@@ -110,7 +110,7 @@ impl Overlay {
             caption(
                 &painter,
                 rect.left_bottom() + vec2(10.0, -10.0),
-                "RMB orbit  ·  RMB+WASD/QE fly (wheel: speed)  ·  MMB pan  ·  Wheel zoom  ·  F frame",
+                "RMB look  ·  RMB+WASD/QE fly (wheel: speed)  ·  MMB pan  ·  Wheel dolly  ·  F frame",
             );
         }
         response

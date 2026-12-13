@@ -43,7 +43,7 @@ Changes are saved to `<config>/Framework3D/keybindings.json` next to `layouts.js
 
 ## Viewport camera
 
-Drag with the right mouse button to orbit around the pivot, drag with the middle button to pan and scroll to zoom. Hold the right button and press **W A S D** to fly, with **Q** and **E** to sink and rise. Hold **Shift** to fly four times faster. While flying, the mouse looks around from the camera instead of orbiting, and the wheel sets the fly speed (0.5 to 500 m/s, starting at 8 m/s) instead of zooming. Shortcuts stay quiet while the right button is held over the viewport, so W and E do not switch gizmo modes. Flying is off in Play mode, where the character owns WASD.
+Drag with the right mouse button to look around: the camera turns in place and does not orbit a pivot. Drag with the middle button to pan, and scroll to move toward or away from the point in the centre of the view. Hold the right button and press **W A S D** to fly, with **Q** and **E** to sink and rise. Hold **Shift** to fly four times faster. While flying, the wheel sets the fly speed (0.5 to 500 m/s, starting at 8 m/s) instead of zooming. Shortcuts stay quiet while the right button is held over the viewport, so W and E do not switch gizmo modes. Flying is off in Play mode, where the character owns WASD.
 
 ## VSync
 
