@@ -72,6 +72,7 @@ pub fn frame_at(time: f32, fps: f32) -> u32 {
 }
 
 /// Seconds at the start of `frame`.
+#[cfg(test)]
 pub fn time_at(frame: u32, fps: f32) -> f32 {
     frame as f32 / fps
 }

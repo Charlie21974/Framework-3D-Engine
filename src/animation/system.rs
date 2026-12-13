@@ -551,11 +551,6 @@ impl Animation {
             parts,
         })
     }
-
-    /// The file a model or library path resolves to, as Play would load it.
-    pub fn resolve_path(&self, path: &str, model_dir: Option<&Path>) -> PathBuf {
-        self.resolve(path, model_dir)
-    }
 }
 
 fn file_label(path: &str) -> String {
