@@ -258,7 +258,12 @@ impl Smoothed {
 
 /// Make a library path for the component: relative to the project folder when inside it.
 pub fn library_reference(path: &std::path::Path, root: &std::path::Path) -> String {
+    // Files in the installed asset library are stored relative to it, which the animation
+    // system resolves on any machine (and the exporter can package).
+    let library = crate::library::installed().map(|library| library.root());
     path.strip_prefix(root)
+        .ok()
+        .or_else(|| library.and_then(|library| path.strip_prefix(library).ok()))
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")

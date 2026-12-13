@@ -511,13 +511,19 @@ impl FrameworkEngine {
             self.loaded_hdri = Some(source.clone());
             return Ok(());
         }
-        let root = self
+        // The woodland pack, or (in exported games, which ship only the panorama) the
+        // assets/woodland folder beside the executable.
+        let beside_exe = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join("assets").join("woodland")));
+        let hdr = self
             .asset_pack
-            .as_deref()
-            .ok_or("The woodland item pack directory is missing.")?;
-        let hdr = ["forest_slope_2k.hdr", "forest_slope_1k.hdr"]
-            .into_iter()
-            .map(|name| root.join(name))
+            .iter()
+            .cloned()
+            .chain(beside_exe)
+            .flat_map(|root| {
+                ["forest_slope_2k.hdr", "forest_slope_1k.hdr"].map(|name| root.join(name))
+            })
             .find(|path| path.is_file())
             .ok_or("The Forest Slope HDR panorama is missing.")?;
         self.renderer.load_environment(&hdr)?;

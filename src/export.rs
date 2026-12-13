@@ -140,6 +140,39 @@ fn source(root: &Path, path: &Path) -> Result<PathBuf> {
     Ok(ai::security::confine(root, relative(path)?)?)
 }
 
+/// Absolute Animator paths (the editor stored them before it wrote relative ones) become
+/// relative to the asset library or the project, so the export can include them and the
+/// exported scene works on any machine. Paths outside both are left for the walk to reject.
+fn portable_animator_paths(scene: &mut Scene, root: &Path, library: Option<&Path>) {
+    let portable = |value: &mut serde_json::Value| {
+        let Some(path) = value.as_str().map(Path::new).filter(|p| p.is_absolute()) else {
+            return;
+        };
+        let Ok(full) = path.canonicalize() else {
+            return;
+        };
+        let inside = library
+            .and_then(|library| full.strip_prefix(library).ok())
+            .or_else(|| full.strip_prefix(root).ok());
+        if let Some(relative) = inside {
+            *value = relative.to_string_lossy().replace('\\', "/").into();
+        }
+    };
+    for entity in &mut scene.entities {
+        if let Some(data) = entity
+            .components
+            .get_mut(crate::animation::system::ANIMATOR)
+        {
+            if let Some(model) = data.get_mut("model") {
+                portable(model);
+            }
+            if let Some(serde_json::Value::Array(list)) = data.get_mut("libraries") {
+                list.iter_mut().for_each(portable);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Walk {
     files: BTreeMap<PathBuf, PathBuf>,
@@ -154,17 +187,31 @@ impl Walk {
         if let Some(sky) = &scene.hdri {
             self.reference(sky)
         } else if scene.atmosphere.environment {
-            let p = ["forest_slope_2k.hdr", "forest_slope_1k.hdr"]
-                .map(|file| Path::new("assets/woodland").join(file));
-            self.asset(
-                root,
-                Path::new(""),
-                if root.join(&p[0]).is_file() {
-                    &p[0]
-                } else {
-                    &p[1]
-                },
-            )?;
+            let names = ["forest_slope_2k.hdr", "forest_slope_1k.hdr"];
+            let p = names.map(|file| Path::new("assets/woodland").join(file));
+            // The default sky ships with the engine; a project copy wins when present.
+            let engine = crate::find_asset_pack().and_then(|pack| {
+                names
+                    .iter()
+                    .zip(&p)
+                    .map(|(name, target)| (target.clone(), pack.join(name)))
+                    .find(|(_, file)| file.is_file())
+            });
+            if !p.iter().any(|path| root.join(path).is_file())
+                && let Some((target, file)) = engine
+            {
+                self.files.insert(target, file);
+            } else {
+                self.asset(
+                    root,
+                    Path::new(""),
+                    if root.join(&p[0]).is_file() {
+                        &p[0]
+                    } else {
+                        &p[1]
+                    },
+                )?;
+            }
         }
         for e in &scene.entities {
             if let Some(data) = e.components.get(crate::animation::system::ANIMATOR) {
@@ -521,11 +568,18 @@ fn package(req: &ExportRequest, progress: &dyn Fn(ExportProgress)) -> Result<Exp
     fs::create_dir_all(parent)?;
     let stage = tempfile::tempdir_in(parent)?;
     let root = req.project_root.canonicalize()?;
+    let library_root = match &req.library_root {
+        Some(path) => path.canonicalize().ok(),
+        None => source(&root, Path::new("assets/library/library.json"))
+            .ok()
+            .and_then(|manifest| manifest.parent()?.canonicalize().ok()),
+    };
     let mut walk = Walk::default();
     let mut sizes = BTreeMap::new();
     for path in std::iter::once(&game.start_scene).chain(&req.additional_scenes) {
         scene_path(path)?;
-        let (scene, mut assets) = storage::for_export(&source(&root, path)?)?;
+        let (mut scene, mut assets) = storage::for_export(&source(&root, path)?)?;
+        portable_animator_paths(&mut scene, &root, library_root.as_deref());
         let mut used: BTreeSet<_> = scene
             .entities
             .iter()
@@ -750,7 +804,17 @@ mod tests {
         let mut scene = Scene::demo();
         scene.entities[0].components.insert(
             crate::animation::system::ANIMATOR.into(),
-            json!({"model":"","clip":"","libraries":["models/ual/UAL.glb"]}),
+            json!({"model":"","clip":"","libraries":[lib.join("models/ual/UAL.glb")]}),
+        );
+        // Absolute paths, as older editors stored them, become library-relative.
+        portable_animator_paths(
+            &mut scene,
+            &root.canonicalize()?,
+            Some(&lib.canonicalize()?),
+        );
+        assert_eq!(
+            scene.entities[0].components[crate::animation::system::ANIMATOR]["libraries"][0],
+            "models/ual/UAL.glb"
         );
         let mut walk = Walk::default();
         walk.scene(&scene, Path::new(""), root)?;
