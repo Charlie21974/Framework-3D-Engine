@@ -1660,8 +1660,10 @@ fn builtin_runtime(audio: &audio::AudioMixer, script_root: &scripting::ScriptRoo
 fn runtime_with_animation(
     audio: &audio::AudioMixer,
     script_root: &scripting::ScriptRoot,
-    animation: animation::system::Animation,
+    mut animation: animation::system::Animation,
 ) -> Runtime {
+    // Scene-relative animation library paths resolve from the project root.
+    animation.project_root = Some(script_root.clone());
     let (script_events, scripts) = scripting::systems(script_root);
     let mut runtime = Runtime::default();
     // First, so scripts can tell this frame's events from the previous frame's.

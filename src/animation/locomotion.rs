@@ -38,8 +38,9 @@ impl Default for Config {
         Self {
             enabled: true,
             ik: true,
-            walk_stride: 1.5,
-            run_stride: 3.0,
+            // UAL1 Standard RM: root displacement per complete gait cycle.
+            walk_stride: 1.3,
+            run_stride: 5.5,
             idle: String::new(),
             walk: String::new(),
             run: String::new(),
@@ -138,6 +139,7 @@ pub(super) struct Locomotion {
     idle_time: f32,
     air_time: f32,
     grounded: bool,
+    turn_around: bool,
     rig: Option<Rig>,
 }
 
@@ -147,11 +149,11 @@ impl Locomotion {
             return None;
         }
         let find = |name: &str, keys: &[&str]| clip_index(&model.clips, name, keys);
-        let idle = find(&c.idle, &["idle"])?;
-        let walk = find(&c.walk, &["walk"]);
-        let run = find(&c.run, &["run", "jog", "sprint"]);
-        let jump = find(&c.jump, &["jump"]);
-        let fall = find(&c.fall, &["fall"]);
+        let idle = find(&c.idle, &["idle", "idle_loop"])?;
+        let walk = find(&c.walk, &["walk", "walk_loop"]);
+        let run = find(&c.run, &["run", "sprint_loop", "jog", "sprint"]);
+        let jump = find(&c.jump, &["jump_start", "jump"]);
+        let fall = find(&c.fall, &["fall", "jump_loop"]);
         let strides = match (walk, run) {
             (None, _) => [c.run_stride; 2],
             (_, None) => [c.walk_stride; 2],
@@ -171,6 +173,7 @@ impl Locomotion {
             idle_time: 0.0,
             air_time: 0.0,
             grounded: true,
+            turn_around: faces_positive_z(&model.skeleton),
             rig: if c.ik {
                 Rig::new(&model.skeleton, c)
             } else {
@@ -241,6 +244,17 @@ impl Locomotion {
         self.air_time += dt;
         self.grounded = input.grounded;
         let mut pose = pose.unwrap_or_else(|| model.skeleton.rest_pose());
+        if self.turn_around {
+            // Orient the rendered pose before ground probes, leaving the
+            // controller's transform, camera and movement heading untouched.
+            let turn = Quat::from_rotation_y(std::f32::consts::PI);
+            for (joint, local) in model.skeleton.joints.iter().zip(&mut pose.local) {
+                if joint.parent.is_none() {
+                    local.rotation = turn * local.rotation;
+                    local.translation = turn * local.translation;
+                }
+            }
+        }
         if let Some(rig) = &mut self.rig {
             rig.place(&model.skeleton, &mut pose, world, input, dt, ground);
         }
@@ -250,6 +264,20 @@ impl Locomotion {
             motion: Default::default(),
         }
     }
+}
+
+fn faces_positive_z(s: &Skeleton) -> bool {
+    let rest = s.model_matrices(&s.rest_pose());
+    ["left", "right"].iter().all(|side| {
+        let Some(foot) = bone(s, "", side, &["foot", "ankle"]) else {
+            return false;
+        };
+        let Some(toe) = bone(s, "", side, &["ball", "toe", "toebase"]) else {
+            return false;
+        };
+        let axis = rest[toe].w_axis - rest[foot].w_axis;
+        s.is_descendant(toe, foot) && axis.z > axis.x.abs()
+    })
 }
 
 fn bone(s: &Skeleton, name: &str, side: &str, keys: &[&str]) -> Option<usize> {
@@ -495,6 +523,77 @@ mod tests {
     }
 
     #[test]
+    fn quaternius_libraries() {
+        use crate::animation::gltf;
+        use crate::animation::system::{Animation, Animator};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/quaternius");
+        if !dir.is_dir() {
+            eprintln!("Skipping Quaternius check: target/quaternius is absent");
+            return;
+        }
+        let mut animation = Animation::default();
+        animation.project_root = Some(crate::scripting::ScriptRoot::new(dir.clone()));
+        let library = "UAL1_Standard.glb";
+        let rm = gltf::load_library(&dir.join("UAL1_Standard_RM.glb")).unwrap();
+        let root = rm.skeleton.find("root").unwrap();
+        let config = Config::default();
+        for (name, stride) in [
+            ("Walk_Loop", config.walk_stride),
+            ("Sprint_Loop", config.run_stride),
+        ] {
+            let clip = &rm.clips[rm.clip(name).unwrap()];
+            let pos = |t| {
+                rm.skeleton.model_matrices(&clip.pose_at(&rm.skeleton, t))[root]
+                    .w_axis
+                    .truncate()
+            };
+            let travel = (pos(clip.duration) - pos(0.0)).with_y(0.0).length();
+            assert!((travel - stride).abs() < 0.001, "{name} travelled {travel}");
+        }
+        for sex in ["Male", "Female"] {
+            let file = format!("Superhero_{sex}_FullBody.gltf");
+            let animator = Animator {
+                model: file.clone(),
+                libraries: vec![library.into()],
+                ..Default::default()
+            };
+            let model = animation.model(&animator).unwrap();
+            assert!(std::sync::Arc::ptr_eq(
+                &model,
+                &animation.model(&animator).unwrap()
+            ));
+            let driver = Locomotion::new(&model, &config).unwrap();
+            let chosen = driver.clips.map(|i| model.clips[i].name.as_str());
+            println!("{sex} mapped {chosen:?}");
+            assert_eq!(
+                chosen,
+                [
+                    "Idle_Loop",
+                    "Walk_Loop",
+                    "Sprint_Loop",
+                    "Jump_Start",
+                    "Jump_Loop"
+                ]
+            );
+            assert!(driver.rig.is_some());
+            assert!(driver.turn_around);
+            assert_eq!(model.clips.len(), 43);
+            let idle = &model.clips[driver.clips[0]];
+            assert_ne!(
+                idle.pose_at(&model.skeleton, 0.0),
+                idle.pose_at(&model.skeleton, 0.3)
+            );
+            if sex == "Male" {
+                println!(
+                    "Clips: {:?}",
+                    model.clips.iter().map(|c| &c.name).collect::<Vec<_>>()
+                );
+            }
+        }
+        assert_eq!(animation.libraries.len(), 1);
+    }
+
+    #[test]
     fn auto_and_explicit_names() {
         let mut model = humanoid();
         let driver = Locomotion::new(&model, &Config::default()).unwrap();
@@ -587,7 +686,13 @@ mod tests {
     fn phase_tracks_distance_and_motion_stays_in_place() {
         let model = humanoid();
         let mut driver = Locomotion::new(&model, &Config::default()).unwrap();
-        let output = driver.update(&model, input(2.0), Mat4::IDENTITY, 0.375, |_| None);
+        let output = driver.update(
+            &model,
+            input(2.0),
+            Mat4::IDENTITY,
+            Config::default().walk_stride / 4.0,
+            |_| None,
+        );
         assert_eq!(driver.phase, 0.5);
         assert_eq!(output.motion.translation, Vec3::ZERO);
     }
