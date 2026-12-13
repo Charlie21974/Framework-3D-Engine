@@ -5,6 +5,7 @@ pub mod blend_space;
 pub mod clip;
 pub mod controller;
 pub mod gltf;
+pub mod locomotion;
 pub mod pose;
 pub mod skinning;
 pub mod system;

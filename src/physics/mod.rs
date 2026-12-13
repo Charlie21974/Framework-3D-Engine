@@ -103,3 +103,71 @@ impl System for Physics {
 
 #[cfg(test)]
 mod tests;
+
+/// Physics followed by animation, so locomotion blending and foot placement see this frame's
+/// character speed, ground contact and the physics world for foot raycasts.
+impl System for (Physics, crate::animation::system::Animation) {
+    fn name(&self) -> &'static str {
+        "Character physics and animation"
+    }
+
+    fn start(&mut self, frame: &mut Frame<'_>) -> Result<(), String> {
+        self.0.start(frame)?;
+        self.1.start(frame)
+    }
+
+    fn update(&mut self, frame: &mut Frame<'_>) {
+        use crate::animation::locomotion::Input;
+        use crate::performance::{self, Stage};
+        use rapier3d::prelude as rp;
+        use std::time::Instant;
+
+        let start = Instant::now();
+        self.0.update(frame);
+        performance::record(Stage::Physics, start.elapsed());
+
+        let start = Instant::now();
+        if let Some(sim) = &self.0.sim {
+            let characters = &sim.characters;
+            let world = &sim.world;
+            self.1.update_with_characters(
+                frame,
+                |id| {
+                    let c = characters.iter().find(|c| c.entity == id)?;
+                    Some(Input {
+                        speed: c.velocity.with_y(0.0).length(),
+                        vertical: c.vertical,
+                        grounded: c.grounded,
+                        feet_offset: c.anchor - c.data.height * 0.5,
+                        walk_speed: c.data.speed,
+                        run_speed: c.data.speed * c.data.sprint,
+                    })
+                },
+                |id, point| {
+                    let c = characters.iter().find(|c| c.entity == id)?;
+                    let filter = rp::QueryFilter::default()
+                        .exclude_rigid_body(c.handle)
+                        .exclude_sensors();
+                    let origin = point + Vec3::Y * 0.45;
+                    let ray =
+                        rp::Ray::new(convert::to_rapier(origin), convert::to_rapier(Vec3::NEG_Y));
+                    let (_, hit) = world
+                        .query_pipeline_with_filter(filter)
+                        .cast_ray_and_get_normal(&ray, 0.9, false)?;
+                    Some((
+                        origin.y - hit.time_of_impact,
+                        convert::from_rapier(hit.normal),
+                    ))
+                },
+            );
+        } else {
+            self.1.update(frame);
+        }
+        performance::record(Stage::Animation, start.elapsed());
+    }
+
+    fn stop(&mut self) {
+        self.1.stop();
+        self.0.stop();
+    }
+}

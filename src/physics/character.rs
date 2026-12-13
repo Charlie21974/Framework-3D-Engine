@@ -90,7 +90,7 @@ pub struct CharacterState {
     /// Controls read from the latest frame (only the player character gets input).
     wish: Vec3,
     sprint: bool,
-    velocity: Vec3,
+    pub(super) velocity: Vec3,
     facing: f32,
     grace: f32,
     buffer: f32,
