@@ -21,6 +21,7 @@ use serde_json::json;
 
 pub use components::COMPONENTS;
 pub use debug::{debug_lines, paint_wireframes};
+pub use world::PhysicsSnapshot;
 #[cfg(test)]
 use world::STEP;
 
@@ -40,6 +41,29 @@ pub struct Physics {
 }
 
 impl Physics {
+    pub(crate) fn snapshot(&self) -> Option<PhysicsSnapshot> {
+        self.sim.as_ref().map(world::Sim::snapshot)
+    }
+
+    pub(crate) fn restore(
+        &mut self,
+        snapshot: &PhysicsSnapshot,
+        scene: &crate::scene::Scene,
+        geometry: &crate::geometry::Geometry,
+        camera: &mut crate::camera::Camera,
+        log: &mut Vec<String>,
+    ) {
+        let mut sim = world::Sim::build(scene, geometry, log);
+        sim.restore(snapshot);
+        if let Some(player) = sim.characters.first_mut() {
+            let (_, _, position) = convert::world_parts(scene, player.entity);
+            *camera = player.camera(&sim.world, position, 0.);
+        }
+        self.sim = Some(sim);
+        // Publish even an empty interactor list to clear the pre-load feed.
+        self.published = true;
+    }
+
     /// Moving bodies and characters as (bottom center, footprint radius), for grass bending.
     #[allow(
         dead_code,
@@ -53,6 +77,9 @@ impl Physics {
 }
 
 impl System for Physics {
+    fn physics(&mut self) -> Option<&mut Physics> {
+        Some(self)
+    }
     fn name(&self) -> &'static str {
         "Physics"
     }
@@ -107,6 +134,9 @@ mod tests;
 /// Physics followed by animation, so locomotion blending and foot placement see this frame's
 /// character speed, ground contact and the physics world for foot raycasts.
 impl System for (Physics, crate::animation::system::Animation) {
+    fn physics(&mut self) -> Option<&mut Physics> {
+        Some(&mut self.0)
+    }
     fn name(&self) -> &'static str {
         "Character physics and animation"
     }

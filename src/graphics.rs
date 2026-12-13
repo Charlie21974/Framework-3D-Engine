@@ -20,6 +20,13 @@ impl Upscaler {
         (Self::FsrPerformance, "FSR 1 Performance"),
     ];
 
+    pub fn label(self) -> &'static str {
+        Self::MODES
+            .into_iter()
+            .find(|(mode, _)| *mode == self)
+            .map_or("Off", |(_, label)| label)
+    }
+
     pub fn ratio(self) -> f64 {
         match self {
             Self::Off | Self::FsrNativeAa => 1.0,
@@ -261,138 +268,208 @@ impl Settings {
     }
 }
 
-/// Graphics menu body: quality presets, advanced overrides and viewport options.
-pub fn settings_ui(ui: &mut Ui, graphics: &mut Settings, gpu_timing: bool) {
-    ui.set_min_width(296.0);
-    let weak = ui.visuals().weak_text_color();
-    ui.label(RichText::new("Quality").strong());
-    ui.horizontal_wrapped(|ui| {
-        let tier = graphics.tier();
-        for quality in Quality::ALL {
-            if ui
-                .selectable_label(tier == Some(quality), quality.label())
-                .on_hover_text(quality.summary())
-                .clicked()
-            {
-                graphics.apply(quality);
+/// Text such as "1280 × 720 → 1920 × 1080": the resolution the scene renders at before
+/// the upscaler reconstructs the output. `scale` is the manual or maximum render scale.
+pub fn resolution_text(upscaler: Upscaler, scale: f32, output: [u32; 2]) -> String {
+    let scaled = output.map(|n| ((f64::from(n) * f64::from(scale)).round() as u32).max(1));
+    let [rw, rh] = upscaler.render_size(scaled);
+    format!("{rw} × {rh} → {} × {}", output[0], output[1])
+}
+
+impl Upscaler {
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Off => "No upscaling. Renders at the render scale and presents it directly.",
+            Self::FsrNativeAa => {
+                "FSR 1 at 100% scale: no resolution saving, adds the sharpening pass"
             }
+            Self::FsrQuality => "Renders at 1/1.5 per axis (about 44% of the pixels)",
+            Self::FsrBalanced => "Renders at 1/1.7 per axis (about 35% of the pixels)",
+            Self::FsrPerformance => "Renders at 1/2 per axis (25% of the pixels): fastest, softest",
         }
-    });
-    if graphics.tier().is_none() {
-        ui.label(
-            RichText::new(format!("Custom, based on {}", graphics.quality.label()))
-                .small()
-                .color(weak),
-        );
-    }
-    egui::CollapsingHeader::new("Advanced")
-        .id_salt("graphics_advanced")
-        .show(ui, |ui| advanced_ui(ui, graphics));
-    ui.separator();
-    ui.checkbox(&mut graphics.culling, "Frustum culling");
-    ui.checkbox(&mut graphics.lod, "Distance LOD");
-    ui.separator();
-    ui.checkbox(&mut graphics.adaptive, "Dynamic resolution");
-    let mut percent = graphics.resolution * 100.0;
-    let label = if graphics.adaptive {
-        "Maximum scale"
-    } else {
-        "Render scale"
-    };
-    if ui
-        .add(
-            egui::Slider::new(&mut percent, 50.0..=100.0)
-                .step_by(5.0)
-                .suffix("%")
-                .text(label),
-        )
-        .changed()
-    {
-        graphics.resolution = percent / 100.0;
-    }
-    if graphics.adaptive {
-        ui.add(
-            egui::Slider::new(&mut graphics.target_fps, 30.0..=360.0)
-                .step_by(5.0)
-                .suffix(" FPS")
-                .text("Target"),
-        );
-        let source = if gpu_timing {
-            "GPU viewport timing"
-        } else {
-            "Editor frame timing"
-        };
-        ui.label(RichText::new(source).small().color(weak));
     }
 }
 
-fn advanced_ui(ui: &mut Ui, graphics: &mut Settings) {
-    ui.label(RichText::new("Upscaling").strong());
-    ui.horizontal_wrapped(|ui| {
-        for (mode, label) in Upscaler::MODES {
-            ui.selectable_value(&mut graphics.upscaler, mode, label);
-        }
-    });
-    if graphics.upscaler != Upscaler::Off {
-        ui.add(egui::Slider::new(&mut graphics.fsr_sharpness, 0.0..=1.0).text("FSR sharpness"));
-    }
-    ui.separator();
-    ui.label(RichText::new("Anti-aliasing").strong());
-    ui.horizontal_wrapped(|ui| {
-        for aa in [
-            AntiAliasing::Off,
-            AntiAliasing::Fxaa,
-            AntiAliasing::Msaa,
-            AntiAliasing::Hybrid,
-            AntiAliasing::Taa,
-        ] {
-            ui.selectable_value(&mut graphics.aa, aa, aa.label());
-        }
-    });
-    ui.separator();
-    ui.checkbox(&mut graphics.shadows, "Directional shadows");
-    ui.add_enabled_ui(graphics.shadows, |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Shadow map");
-            ui.selectable_value(&mut graphics.shadow_size, 1024, "1024");
-            ui.selectable_value(&mut graphics.shadow_size, 2048, "2048");
-            ui.selectable_value(&mut graphics.shadow_size, 3072, "3072");
-            ui.selectable_value(&mut graphics.shadow_size, 4096, "4096");
+fn section(ui: &mut Ui, id: &str, title: &str, open: bool, body: impl FnOnce(&mut Ui)) {
+    egui::CollapsingHeader::new(RichText::new(title).strong())
+        .id_salt(id)
+        .default_open(open)
+        .show(ui, body);
+}
+
+fn note(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(
+        RichText::new(text.into())
+            .small()
+            .color(ui.visuals().weak_text_color()),
+    );
+}
+
+/// Graphics menu body: quality presets and sections for each part of the renderer.
+/// `output` is the viewport size in pixels, used to preview the upscaler's render size.
+pub fn settings_ui(ui: &mut Ui, graphics: &mut Settings, gpu_timing: bool, output: [u32; 2]) {
+    ui.set_min_width(296.0);
+    section(ui, "gfx_preset", "Preset", true, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            let tier = graphics.tier();
+            for quality in Quality::ALL {
+                if ui
+                    .selectable_label(tier == Some(quality), quality.label())
+                    .on_hover_text(quality.summary())
+                    .clicked()
+                {
+                    graphics.apply(quality);
+                }
+            }
         });
-        ui.add(egui::Slider::new(&mut graphics.shadow_cascades, 1..=4).text("Cascades"));
-        ui.add(
-            egui::Slider::new(&mut graphics.shadow_distance, 10.0..=400.0)
-                .logarithmic(true)
-                .suffix(" m")
-                .text("Distance"),
-        )
-        .on_hover_text("Extends automatically when the camera zooms out further");
-        ui.horizontal(|ui| {
-            ui.label("Filter");
-            ui.selectable_value(&mut graphics.shadow_filter, ShadowFilter::Pcf, "PCF");
-            ui.selectable_value(
-                &mut graphics.shadow_filter,
-                ShadowFilter::Pcss,
-                "Contact hardening",
+        if graphics.tier().is_none() {
+            note(ui, format!("Custom, based on {}", graphics.quality.label()));
+        } else {
+            note(ui, graphics.quality.summary());
+        }
+    });
+    section(ui, "gfx_upscaling", "Upscaling", true, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (mode, label) in Upscaler::MODES {
+                ui.selectable_value(&mut graphics.upscaler, mode, label)
+                    .on_hover_text(mode.tooltip());
+            }
+        });
+        if graphics.upscaler != Upscaler::Off {
+            ui.add(egui::Slider::new(&mut graphics.fsr_sharpness, 0.0..=1.0).text("Sharpness"))
+                .on_hover_text(
+                    "FSR RCAS sharpening: 0 is off, 1 is maximum. Costs a little GPU time.",
+                );
+        }
+        if output[0] > 1 || output[1] > 1 {
+            note(
+                ui,
+                resolution_text(graphics.upscaler, graphics.resolution, output),
             );
-        });
-        ui.add(egui::Slider::new(&mut graphics.shadow_samples, 4..=32).text("Samples"));
-        ui.add(egui::Slider::new(&mut graphics.shadow_softness, 0.6..=3.0).text("Softness"));
-    });
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.label("Ambient occlusion");
-        for ao in [
-            AmbientOcclusion::Off,
-            AmbientOcclusion::Half,
-            AmbientOcclusion::Full,
-        ] {
-            ui.selectable_value(&mut graphics.ao, ao, ao.label());
         }
     });
-    ui.checkbox(&mut graphics.contact_shadows, "Sun contact shadows");
-    ui.add(egui::Slider::new(&mut graphics.bloom_mips, 0..=8).text("Bloom levels"))
-        .on_hover_text("Zero disables bloom");
+    section(ui, "gfx_aa", "Anti-aliasing", false, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for aa in [
+                AntiAliasing::Off,
+                AntiAliasing::Fxaa,
+                AntiAliasing::Msaa,
+                AntiAliasing::Hybrid,
+                AntiAliasing::Taa,
+            ] {
+                ui.selectable_value(&mut graphics.aa, aa, aa.label())
+                    .on_hover_text(match aa {
+                        AntiAliasing::Off => "Fastest, with visible jagged edges",
+                        AntiAliasing::Fxaa => "Cheap post-process blur of edges",
+                        AntiAliasing::Msaa => "Sharp geometry edges; costs memory and fill rate",
+                        AntiAliasing::Hybrid => "MSAA for edges plus FXAA for shader aliasing",
+                        AntiAliasing::Taa => "Temporal: best quality, can ghost on fast motion",
+                    });
+            }
+        });
+    });
+    section(ui, "gfx_shadows", "Shadows", false, |ui| {
+        ui.checkbox(&mut graphics.shadows, "Directional shadows")
+            .on_hover_text("Cascaded sun shadows. The largest single GPU cost after the scene.");
+        ui.add_enabled_ui(graphics.shadows, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Shadow map");
+                for size in [1024, 2048, 3072, 4096] {
+                    ui.selectable_value(&mut graphics.shadow_size, size, size.to_string());
+                }
+            })
+            .response
+            .on_hover_text("Resolution per cascade. Sharper shadows, more memory and GPU time");
+            ui.add(egui::Slider::new(&mut graphics.shadow_cascades, 1..=4).text("Cascades"))
+                .on_hover_text("More cascades keep near shadows sharp over a longer range");
+            ui.add(
+                egui::Slider::new(&mut graphics.shadow_distance, 10.0..=400.0)
+                    .logarithmic(true)
+                    .suffix(" m")
+                    .text("Distance"),
+            )
+            .on_hover_text("Extends automatically when the camera zooms out further");
+            ui.horizontal(|ui| {
+                ui.label("Filter");
+                ui.selectable_value(&mut graphics.shadow_filter, ShadowFilter::Pcf, "PCF");
+                ui.selectable_value(
+                    &mut graphics.shadow_filter,
+                    ShadowFilter::Pcss,
+                    "Contact hardening",
+                );
+            })
+            .response
+            .on_hover_text(
+                "PCF: fixed softness. Contact hardening: sharper near the caster, costs more",
+            );
+            ui.add(egui::Slider::new(&mut graphics.shadow_samples, 4..=32).text("Samples"))
+                .on_hover_text("Filter taps per pixel: smoother edges, more GPU time");
+            ui.add(egui::Slider::new(&mut graphics.shadow_softness, 0.6..=3.0).text("Softness"));
+        });
+    });
+    section(ui, "gfx_ao", "Ambient occlusion", false, |ui| {
+        ui.horizontal(|ui| {
+            for ao in [
+                AmbientOcclusion::Off,
+                AmbientOcclusion::Half,
+                AmbientOcclusion::Full,
+            ] {
+                ui.selectable_value(&mut graphics.ao, ao, ao.label());
+            }
+        })
+        .response
+        .on_hover_text(
+            "Darkens creases and contact areas. Full resolution costs about four times Half",
+        );
+    });
+    section(ui, "gfx_effects", "Effects", false, |ui| {
+        ui.checkbox(&mut graphics.contact_shadows, "Sun contact shadows")
+            .on_hover_text("Short-range screen-space shadow detail near surfaces");
+        ui.add(egui::Slider::new(&mut graphics.bloom_mips, 0..=8).text("Bloom levels"))
+            .on_hover_text("Glow around bright areas. Zero disables bloom; more levels widen it");
+    });
+    section(ui, "gfx_performance", "Performance", false, |ui| {
+        ui.checkbox(&mut graphics.adaptive, "Dynamic resolution")
+            .on_hover_text("Lowers the render scale when frames run over the target time");
+        let mut percent = graphics.resolution * 100.0;
+        let label = if graphics.adaptive {
+            "Maximum scale"
+        } else {
+            "Render scale"
+        };
+        if ui
+            .add(
+                egui::Slider::new(&mut percent, 50.0..=100.0)
+                    .step_by(5.0)
+                    .suffix("%")
+                    .text(label),
+            )
+            .on_hover_text("Fraction of the viewport size the scene renders at")
+            .changed()
+        {
+            graphics.resolution = percent / 100.0;
+        }
+        if graphics.adaptive {
+            ui.add(
+                egui::Slider::new(&mut graphics.target_fps, 30.0..=360.0)
+                    .step_by(5.0)
+                    .suffix(" FPS")
+                    .text("Target"),
+            );
+            note(
+                ui,
+                if gpu_timing {
+                    "GPU viewport timing"
+                } else {
+                    "Editor frame timing"
+                },
+            );
+        }
+        ui.checkbox(&mut graphics.culling, "Frustum culling")
+            .on_hover_text("Skip objects outside the view. Turn off only to compare cost");
+        ui.checkbox(&mut graphics.lod, "Distance LOD")
+            .on_hover_text("Draw simpler meshes for distant objects");
+    });
 }
 
 #[derive(Clone, Copy, Default)]
@@ -413,6 +490,22 @@ pub struct RenderStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolution_text_shows_render_and_output_sizes() {
+        assert_eq!(
+            resolution_text(Upscaler::FsrQuality, 1.0, [1920, 1080]),
+            "1280 × 720 → 1920 × 1080"
+        );
+        assert_eq!(
+            resolution_text(Upscaler::Off, 0.5, [1920, 1080]),
+            "960 × 540 → 1920 × 1080"
+        );
+        assert_eq!(
+            resolution_text(Upscaler::FsrPerformance, 0.5, [1920, 1080]),
+            "480 × 270 → 1920 × 1080"
+        );
+    }
 
     #[test]
     fn tiers_scale_every_effect_monotonically() {

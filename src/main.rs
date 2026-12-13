@@ -119,6 +119,7 @@ struct FrameworkEngine {
     terrain_tool: TerrainTool,
     terrain_sync: TerrainSync,
     stroke: Option<&'static str>,
+    export_wizard: ui::export_wizard::ExportWizard,
     /// Right button held with WASD: fly the editor camera (see `navigate`).
     flying: bool,
     /// Right button held on the viewport: WASD belongs to the camera, not the shortcuts.
@@ -211,6 +212,7 @@ impl FrameworkEngine {
             terrain_tool: TerrainTool::default(),
             terrain_sync: TerrainSync::default(),
             stroke: None,
+            export_wizard: Default::default(),
             flying: false,
             looking: false,
             fly_speed: 8.0,
@@ -1061,6 +1063,17 @@ impl FrameworkEngine {
                     self.project.error(error);
                 }
             }
+            Action::Export => {
+                let root = material_project_root(self.project.path.as_deref());
+                let input = ui::export_wizard::Input {
+                    project_root: &root,
+                    scene_path: self.project.path.as_deref(),
+                    scene_name: &self.scene.name,
+                    dirty: self.project.dirty,
+                    library_root: None,
+                };
+                self.export_wizard.open(ctx, &input);
+            }
             Action::Save | Action::SaveAs => {
                 self.project
                     .save(frame, &mut self.scene, matches!(action, Action::SaveAs));
@@ -1345,6 +1358,7 @@ impl FrameworkEngine {
                 camera: &self.camera,
                 geometry: &self.geometry,
                 gpu_sample: self.renderer.gpu_sample(),
+                gpu_passes: self.renderer.gpu_passes(),
                 extensions: vec![
                     ui::Extension::new("terrain", "Terrain", |ui, scene, _| {
                         self.terrain_visible = true;
@@ -1426,7 +1440,12 @@ impl FrameworkEngine {
             self.project.error(format!("Library: {error}"));
         }
         let close = ctx.input(|input| input.viewport().close_requested());
-        if close && self.project.dirty && !self.closing {
+        if close && self.export_wizard.is_running() {
+            // A half-written export is cleaned up by the exporter, but do not cut it short.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.project
+                .error("An export is running. Wait for it to finish before closing.".to_owned());
+        } else if close && self.project.dirty && !self.closing {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.project.pending = Some(Action::Close);
         }
@@ -1651,6 +1670,21 @@ impl eframe::App for FrameworkEngine {
                 self.execute(action, ctx, frame);
             }
         }
+        if self.export_wizard.is_open() {
+            let root = material_project_root(self.project.path.as_deref());
+            let input = ui::export_wizard::Input {
+                project_root: &root,
+                scene_path: self.project.path.as_deref(),
+                scene_name: &self.scene.name,
+                dirty: self.project.dirty,
+                library_root: None,
+            };
+            if let Some(ui::export_wizard::Event::Save) =
+                self.export_wizard.show(ctx, frame, &input)
+            {
+                self.project.save(frame, &mut self.scene, false);
+            }
+        }
         self.flush_notices();
         self.capture_window(ctx);
         ctx.request_repaint();
@@ -1719,8 +1753,10 @@ fn builtin_runtime(audio: &audio::AudioMixer, script_root: &scripting::ScriptRoo
 fn runtime_with_animation(
     audio: &audio::AudioMixer,
     script_root: &scripting::ScriptRoot,
-    animation: animation::system::Animation,
+    mut animation: animation::system::Animation,
 ) -> Runtime {
+    // Scene-relative animation library paths resolve from the project root.
+    animation.project_root = Some(script_root.clone());
     let (script_events, scripts) = scripting::systems(script_root);
     let mut runtime = Runtime::default();
     // First, so scripts can tell this frame's events from the previous frame's.

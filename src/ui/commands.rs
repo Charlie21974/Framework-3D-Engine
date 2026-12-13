@@ -30,6 +30,7 @@ pub mod id {
     pub const OPEN: &str = "file.open";
     pub const SAVE: &str = "file.save";
     pub const SAVE_AS: &str = "file.save_as";
+    pub const EXPORT: &str = "file.export";
     pub const IMPORT: &str = "file.import";
     pub const DEMO: &str = "file.demo";
     pub const SHOWCASE: &str = "file.showcase";
@@ -43,6 +44,7 @@ pub mod id {
     pub const CREATE_FOLDER: &str = "create.folder";
     pub const FRAME: &str = "view.frame";
     pub const RESET_VIEW: &str = "view.reset";
+    pub const PERF_OVERLAY: &str = "view.perf_overlay";
     pub const TOOL_MOVE: &str = "tool.move";
     pub const TOOL_ROTATE: &str = "tool.rotate";
     pub const TOOL_SCALE: &str = "tool.scale";
@@ -155,6 +157,7 @@ pub enum Do {
     Rename,
     Frame,
     ResetView,
+    CyclePerfOverlay,
     Tool(Mode),
     Play(PlayCommand),
     TogglePlay,
@@ -301,6 +304,15 @@ fn builtin() -> Vec<Command> {
         )
         .global(),
         c(
+            id::EXPORT,
+            "File",
+            "Export Game…",
+            &[Shortcut::ctrl_shift(Key::E)],
+            Do::Action(Action::Export),
+            Structural,
+        )
+        .global(),
+        c(
             id::IMPORT,
             "File",
             "Import Model…",
@@ -438,6 +450,14 @@ fn builtin() -> Vec<Command> {
             "Reset View",
             &[Shortcut::key(Key::Home)],
             Do::ResetView,
+            Always,
+        ),
+        c(
+            id::PERF_OVERLAY,
+            "View",
+            "Cycle Performance Overlay",
+            &[],
+            Do::CyclePerfOverlay,
             Always,
         ),
         c(

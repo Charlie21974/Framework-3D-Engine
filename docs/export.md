@@ -73,7 +73,15 @@ Graphics values are `Low`, `Medium`, `High`, `Ultra` and `Cinematic`. See [scrip
 
 ## Runtime integration
 
-`Runtime::save_game(&mut self, slot: &str) -> Result<(), String>` and `Runtime::load_game(&mut self, slot: &str) -> Result<(), String>` queue work for the next playing frame. Check `Runtime::take_log()` for completion errors. Only one request can be pending. Paused sessions need to resume. These calls are available to engine handlers. Separate AI tool registration is pending.
+`Runtime::save_game(&mut self, slot: &str) -> Result<(), String>` and `Runtime::load_game(&mut self, slot: &str) -> Result<(), String>` queue work for the next playing frame. Check `Runtime::take_log()` for completion errors. Only one request can be pending. Paused sessions need to resume. The AI tools [save_game](ai/tools.md#save_game) and [load_game](ai/tools.md#load_game) take a required string `slot`, for example `{"slot":"checkpoint_1"}`. Use them in a running or paused Play session. They complete between frames and return the slot and simulation time or an error. Saving replaces any existing file in that slot.
+
+## Save compatibility
+
+Save format 2 contains a version 1 physics snapshot. The previous experimental replay format is incompatible. The manifest's game version is separate from both format versions.
+
+Each physics body has one record keyed by entity ID. It stores the world pose, linear and angular velocity, sleep state and interpolation data. Characters also preserve movement, grounding, jump timers, view direction and camera follow state. Loading restores matching transforms and script fields and rebuilds the physics world once from the current scene. It applies the snapshot without simulating earlier frames or invoking script hooks. The paired animation system stays registered. Save size depends on entity count and script data, independent of play duration.
+
+Keep scene names and entity IDs stable between releases. A different scene name or unsupported save version fails before applying the save. Removed IDs are ignored. New entities retain their current scene values and receive fresh physics state. A changed body type also starts with fresh physics state. Contact caches and animation playback time are outside the physics snapshot.
 
 ## Export wizard
 

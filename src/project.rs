@@ -70,6 +70,8 @@ pub enum Action {
     SaveAs,
     Import,
     Close,
+    /// Open the export wizard (never replaces the scene).
+    Export,
 }
 
 impl Action {

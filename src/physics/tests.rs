@@ -1265,3 +1265,94 @@ fn terrain_collider_matches_the_rendered_heights() {
         );
     }
 }
+
+#[test]
+fn snapshot_round_trip_restores_bodies_and_grounded_character() {
+    let mut scene = Scene::empty();
+    ground(&mut scene);
+    let id = crate_at(&mut scene, Vec3::new(8., 12., 0.), json!({}));
+    let sleeping = crate_at(&mut scene, Vec3::new(-8., 0.5, 0.), json!({}));
+    let (mut h, player) = standing_player(scene, 0.);
+    h.input.held.insert("w".into());
+    h.input.mouse_buttons[1] = true;
+    h.input.mouse_delta = glam::Vec2::new(2., -1.);
+    h.run(0.1);
+    let sim = h.physics.sim.as_mut().unwrap();
+    let body = &mut sim.world.bodies[sim.bodies[&id]];
+    body.set_angvel(convert::to_rapier(Vec3::new(0.2, 0.3, 1.)), true);
+    sim.world.bodies[sim.bodies[&sleeping]].sleep();
+    let before = serde_json::to_vec(&sim.snapshot()).unwrap();
+    let saved: PhysicsSnapshot = serde_json::from_slice(&before).unwrap();
+    saved.validate().unwrap();
+    let mut changed = h.scene.clone();
+    for e in &mut changed.entities {
+        if e.id == id || e.id == player {
+            e.transform.position += Vec3::splat(20.);
+        }
+    }
+    let mut restored = world::Sim::build(&changed, &h.geometry, &mut vec![]);
+    restored.restore(&saved);
+    let body = &restored.world.bodies[restored.bodies[&id]];
+    let old = &sim.world.bodies[sim.bodies[&id]];
+    assert_eq!(body.position(), old.position());
+    assert_eq!(body.linvel(), old.linvel());
+    assert_eq!(body.angvel(), old.angvel());
+    assert!(body.linvel().y < 0.);
+    assert!(restored.world.bodies[restored.bodies[&sleeping]].is_sleeping());
+    let c = &restored.characters[0];
+    assert!(c.grounded && c.velocity.length() > 0.);
+    assert_eq!(c.position, sim.characters[0].position);
+    assert_eq!(c.velocity, sim.characters[0].velocity);
+    assert_eq!(
+        serde_json::to_value(restored.snapshot()).unwrap(),
+        serde_json::to_value(saved).unwrap()
+    );
+}
+
+#[test]
+fn snapshot_ignores_removed_entities_and_preserves_new_ones() {
+    let mut scene = Scene::empty();
+    let removed = crate_at(&mut scene, Vec3::Y * 10., json!({}));
+    let kept = crate_at(&mut scene, Vec3::Y * 20., json!({}));
+    let mut h = Harness::new(scene);
+    h.run(0.25);
+    let snapshot = h.sim().snapshot();
+    h.scene.entities.retain(|e| e.id != removed);
+    let added = crate_at(&mut h.scene, Vec3::X * 5., json!({}));
+    let mut rebuilt = world::Sim::build(&h.scene, &h.geometry, &mut vec![]);
+    rebuilt.restore(&snapshot);
+    assert!(!rebuilt.bodies.contains_key(&removed));
+    let new = &rebuilt.world.bodies[rebuilt.bodies[&added]];
+    assert_eq!(convert::from_pose(new.position()).0, Vec3::X * 5.);
+    assert_eq!(convert::from_rapier(new.linvel()), Vec3::ZERO);
+    assert!(rebuilt.world.bodies[rebuilt.bodies[&kept]].linvel().y < 0.);
+}
+
+#[test]
+fn snapshot_load_performs_zero_steps_after_short_and_long_sessions() {
+    let mut scene = Scene::empty();
+    ground(&mut scene);
+    crate_at(&mut scene, Vec3::Y * 2., json!({}));
+    let mut h = Harness::new(scene);
+    h.run(4.);
+    let short = serde_json::to_vec(&h.sim().snapshot()).unwrap();
+    h.run(120.);
+    let long = serde_json::to_vec(&h.sim().snapshot()).unwrap();
+    assert_eq!(short.len(), long.len());
+    // An operation count is independent of CI load. Measure both for diagnostics.
+    for bytes in [&short, &long] {
+        let mut times = Vec::new();
+        for _ in 0..11 {
+            let start = std::time::Instant::now();
+            let saved: PhysicsSnapshot = serde_json::from_slice(bytes).unwrap();
+            saved.validate().unwrap();
+            let mut sim = world::Sim::build(&h.scene, &h.geometry, &mut vec![]);
+            sim.restore(&saved);
+            times.push(start.elapsed());
+            assert_eq!(sim.last_steps, 0);
+            assert_eq!(sim.last_step_seconds, 0.);
+        }
+        times.sort();
+        eprintln!("{} bytes, median snapshot load {:?}", bytes.len(), times[5]);
+    }
+}

@@ -9,9 +9,6 @@
 //! then every frame call [`ExportWizard::show`] with a fresh [`Input`] and act on the
 //! returned [`Event`].
 
-// Remove once the editor opens the wizard from File -> Export Game.
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -302,6 +299,7 @@ impl Step {
         }
     }
 
+    #[cfg(test)]
     pub fn editable(self) -> bool {
         !matches!(self, Self::Running | Self::Result)
     }
