@@ -17,6 +17,7 @@ use serde_json::Value;
 use super::{
     controller::{Controller, ControllerDef, ParameterKind},
     gltf::{self, CharacterModel},
+    locomotion::{Config, Input, Locomotion},
 };
 use crate::{
     components::ComponentInfo,
@@ -44,6 +45,8 @@ pub struct Animator {
     /// A .glb or .gltf file, absolute or relative to the working folder or the engine folder.
     pub model: String,
     pub clip: String,
+    #[serde(skip_serializing_if = "Config::is_default")]
+    pub locomotion: Config,
     pub controller: ControllerDef,
     /// Starting parameter values; requests change them while playing.
     pub parameters: BTreeMap<String, f32>,
@@ -56,6 +59,7 @@ impl Default for Animator {
         Self {
             model: DEFAULT_MODEL.into(),
             clip: String::new(),
+            locomotion: Config::default(),
             controller: ControllerDef::default(),
             parameters: BTreeMap::new(),
             speed: 1.0,
@@ -72,6 +76,7 @@ impl Animator {
             return Err("speed must be finite and nonnegative".into());
         }
         self.controller.validate()?;
+        self.locomotion.validate()?;
         for (name, value) in &self.parameters {
             if !self.controller.parameters.contains_key(name) {
                 return Err(format!("parameter {name} is not defined by the controller"));
@@ -310,6 +315,7 @@ fn bind_parts(frame: &Frame<'_>, id: u32, model: &CharacterModel) -> Result<Vec<
 }
 
 struct Instance {
+    locomotion: Option<Locomotion>,
     parts: Vec<Binding>,
     controller: Controller,
     speed: f32,
@@ -323,8 +329,27 @@ struct Job<'a> {
 }
 
 impl<'a> Job<'a> {
-    fn sample((id, instance): (u32, &'a mut Instance), dt: f32) -> Self {
-        let output = instance.controller.update(dt * instance.speed);
+    fn sample(
+        (id, instance): (u32, &'a mut Instance),
+        dt: f32,
+        scene: &crate::scene::Scene,
+        character: &impl Fn(u32) -> Option<Input>,
+        ground: &impl Fn(u32, Vec3) -> Option<(f32, Vec3)>,
+    ) -> Self {
+        let dt = dt * instance.speed;
+        let output = if let Some(driver) = &mut instance.locomotion
+            && let Some(input) = character(id)
+        {
+            driver.update(
+                instance.controller.model(),
+                input,
+                scene.world_matrix(id),
+                dt,
+                |point| ground(id, point),
+            )
+        } else {
+            instance.controller.update(dt)
+        };
         Self {
             id,
             instance,
@@ -442,7 +467,20 @@ impl System for Animation {
                 for (parameter, value) in &animator.parameters {
                     controller.set_parameter(parameter, *value)?;
                 }
+                let locomotion = if animator.clip.is_empty()
+                    && animator.controller.layers.is_empty()
+                    && animator.controller.root_motion.is_none()
+                    && frame
+                        .scene
+                        .entity(id)
+                        .is_some_and(|e| e.has_component(crate::physics::components::CHARACTER))
+                {
+                    Locomotion::new(controller.model(), &animator.locomotion)
+                } else {
+                    None
+                };
                 Ok(Instance {
+                    locomotion,
                     parts,
                     controller,
                     speed: animator.speed,
@@ -462,6 +500,26 @@ impl System for Animation {
     }
 
     fn update(&mut self, frame: &mut Frame<'_>) {
+        self.update_with_characters(frame, |_| None, |_, _| None);
+    }
+
+    fn stop(&mut self) {
+        self.instances.clear();
+        *self.output.borrow_mut() = Some(Vec::new());
+        self.cache.clear();
+    }
+}
+
+impl Animation {
+    /// Sample after physics write-back. Ground probes receive an entity ID and
+    /// world position at the capsule base under each animated ankle. Return
+    /// world height and normal, ignoring sensors and the character itself.
+    pub fn update_with_characters(
+        &mut self,
+        frame: &mut Frame<'_>,
+        character: impl Fn(u32) -> Option<Input> + Sync,
+        ground: impl Fn(u32, Vec3) -> Option<(f32, Vec3)> + Sync,
+    ) {
         let instances = &mut self.instances;
         let log = &mut *frame.log;
         frame.requests.retain(|request| match request {
@@ -473,6 +531,8 @@ impl System for Animation {
                 Some(instance) => {
                     if let Err(error) = instance.controller.play(clip, *blend_seconds) {
                         log.push(format!("PlayAnimation on entity {entity}: {error}"));
+                    } else {
+                        instance.locomotion = None;
                     }
                     false
                 }
@@ -513,12 +573,12 @@ impl System for Animation {
         let mut jobs: Vec<_> = if parallel {
             active
                 .into_par_iter()
-                .map(|item| Job::sample(item, dt))
+                .map(|item| Job::sample(item, dt, scene, &character, &ground))
                 .collect()
         } else {
             active
                 .into_iter()
-                .map(|item| Job::sample(item, dt))
+                .map(|item| Job::sample(item, dt, scene, &character, &ground))
                 .collect()
         };
         if visible {
@@ -550,12 +610,6 @@ impl System for Animation {
         }
         *self.output.borrow_mut() = Some(parts);
     }
-
-    fn stop(&mut self) {
-        self.instances.clear();
-        *self.output.borrow_mut() = Some(Vec::new());
-        self.cache.clear();
-    }
 }
 
 #[cfg(test)]
@@ -572,6 +626,16 @@ mod tests {
 
     #[test]
     fn the_default_animator_is_valid_and_bad_data_is_rejected() {
+        assert!(animator_default().get("locomotion").is_none());
+        let configured = Animator::deserialize(json!({"locomotion":{"run":"Dash"}})).unwrap();
+        assert_eq!(
+            serde_json::to_value(configured).unwrap()["locomotion"]["run"],
+            "Dash"
+        );
+        assert_eq!(
+            Animator::deserialize(json!({})).unwrap(),
+            Animator::default()
+        );
         let mut entity = Scene::demo().entities.remove(0);
         entity
             .components
@@ -580,6 +644,7 @@ mod tests {
         for bad in [
             json!({"model": ""}),
             json!({"speed": "fast"}),
+            json!({"locomotion":{"walk_stride":0.0}}),
             json!({"parameters": {"nope": 1.0}}),
             json!({"controller": {"layers": [{"states": []}]}}),
             json!({"colour": 1}),

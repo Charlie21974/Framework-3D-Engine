@@ -1728,8 +1728,8 @@ fn runtime_with_animation(
     runtime.register(Box::new(behaviours::Behaviours));
     // Scripts send requests that physics and audio handle in the same frame.
     runtime.register(Box::new(scripts));
-    runtime.register(Box::new(animation));
-    runtime.register(Box::new(physics::Physics::default()));
+    // Physics first, then animation reads character speed and ground contact (foot IK).
+    runtime.register(Box::new((physics::Physics::default(), animation)));
     // Last, so it sees the PlaySound requests other systems made this frame.
     runtime.register(Box::new(audio::AudioSystem::new(audio.engine())));
     runtime

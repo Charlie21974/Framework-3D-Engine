@@ -99,31 +99,8 @@ pub(super) struct Temporal {
 impl Temporal {
     pub fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("../taa.wgsl"));
-        let pipeline = |entry: &'static str, formats: &[wgpu::TextureFormat]| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("fullscreen"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &formats
-                        .iter()
-                        .map(|&format| Some(format.into()))
-                        .collect::<Vec<_>>(),
-                }),
-                multiview: None,
-                cache: None,
-            })
+        let pipeline = |entry, formats: &[wgpu::TextureFormat]| {
+            super::fullscreen_pipeline(device, &shader, entry, formats)
         };
         Self {
             motion: pipeline("motion", &[VELOCITY]),

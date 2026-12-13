@@ -1,6 +1,6 @@
 # Rendering
 
-Use **Graphics** to apply a quality preset or adjust individual settings. High is the default. Applying a preset retains render scale, adaptive resolution, culling, LOD and shadow softness.
+Use **Graphics** to apply a quality preset or adjust individual settings. High is the default. Applying a preset retains the upscaler, sharpness, render scale, adaptive resolution, culling, LOD and shadow softness.
 
 | Preset | Anti-aliasing | Shadow cascades | Range | Filter / samples | AO resolution / directions × steps | Contact steps | Bloom mips |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -15,6 +15,25 @@ Temporal anti-aliasing (TAA) uses a 16-frame Halton sequence to shift the camera
 Motion vectors currently track camera movement. Independently moving objects, skinned characters and wind-blown vegetation rely on depth and color rejection and may leave short trails. Set `FRAMEWORK_DEBUG_VIEW=motion` before launch to visualize the previous pixel position minus the current one, excluding jitter. Gray indicates no motion. Red increases to the right and green increases downward, saturating at eight render pixels per frame. This view forces single-sample depth and bypasses post-processing. For still comparisons, `FRAMEWORK_DEBUG_VIEW=fxaa` forces FXAA while retaining the other preset settings.
 
 Sun shadows split the view into cascades. PCF filters the depth comparisons over a fixed world-space radius. PCSS searches for blockers first so shadows soften farther from the caster. Screen-space ambient occlusion (AO) uses depth to shade nearby surfaces. Contact shadows add short-range screen-space shadow detail. The first two cascades redraw every frame. Farther cascades alternate frames and keep the matrix they were drawn with, so distant moving shadows can trail by one frame.
+
+## Upscaling
+
+Choose **Graphics → Advanced → Upscaling**. Off is the default and keeps the existing render scale and AA path. [AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) works with the selected AA method. For Native AA, select TAA to accumulate native samples at 100% scale. FSR 1 itself is spatial.
+
+| Mode | Per-axis divisor | Render pixels at 1920×1080 and 100% scale |
+| --- | ---: | ---: |
+| FSR 1 Native AA | 1.0 | 1920×1080 |
+| FSR 1 Quality | 1.5 | 1280×720 |
+| FSR 1 Balanced | 1.7 | 1129×635 |
+| FSR 1 Performance | 2.0 | 960×540 |
+
+Manual or adaptive resolution first scales the viewport, rounding to whole pixels. FSR divides these dimensions again, rounding to the nearest pixel with a minimum of one. For example, 75% scale with Quality renders at half the viewport width and height. Leave scale at 100% and adaptive resolution off for the ratios above. Texture samplers have no LOD bias hook, so mip selection stays unchanged.
+
+Depth, AO, contact shadows, motion vectors, jitter and TAA history use render dimensions. **FSR EASU** reconstructs the native grid after TAA when the sizes differ. **FSR RCAS** then sharpens it. These are separate GPU timing labels. Sharpness ranges from 0 (no sharpening) to 1 (maximum), with a default of 0.5. Both filters use a reversible perceptual curve around linear HDR colors. Exposure, bloom, tone mapping, optional FXAA, viewport captures and the editor overlay use output dimensions. The overlay appears only in window captures.
+
+For `--capture`, set `FRAMEWORK_UPSCALER` to `Off`, `FsrNativeAa`, `FsrQuality`, `FsrBalanced` or `FsrPerformance` before launch. The live `graphics_set` tool uses the same names for `upscaler` and accepts `fsr_sharpness`. The motion-vector debug view bypasses FSR to show one velocity sample per render pixel.
+
+## Display processing
 
 Manual exposure uses EV100. Auto exposure meters the rendered scene and adapts over time, with compensation in stops and separate speeds for brightening and darkening. Bloom spreads light into neighboring pixels. Its strength and radius are scene settings, and the preset controls the number of mip levels. The tone mappers are AgX, Khronos PBR Neutral and fitted ACES.
 
