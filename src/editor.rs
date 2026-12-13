@@ -413,8 +413,10 @@ impl Editor {
                                 .or(toolbar.triggered.take());
                         }
                         ui.separator();
-                        toolbar.triggered = menu_item(ui, commands, state, id::IMPORT, None)
-                            .or(toolbar.triggered.take());
+                        for id in [id::IMPORT, id::EXPORT] {
+                            toolbar.triggered = menu_item(ui, commands, state, id, None)
+                                .or(toolbar.triggered.take());
+                        }
                         ui.separator();
                         for id in [id::DEMO, id::SHOWCASE] {
                             toolbar.triggered = menu_item(ui, commands, state, id, None)
