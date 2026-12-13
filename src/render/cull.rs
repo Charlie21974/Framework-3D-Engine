@@ -18,7 +18,6 @@ pub(super) struct Input {
     thresholds: [f32; 3],
     levels: u32,
     data: Instance,
-    selected: u32,
 }
 
 impl Input {
@@ -35,7 +34,6 @@ impl Input {
             thresholds,
             levels: mesh.levels() as u32,
             data: c.instance,
-            selected: c.instance.roughness_selected[1] as u32,
         }
     }
 }
@@ -590,7 +588,7 @@ mod tests {
     fn visibility_buffers_and_shaders() {
         assert_eq!(size_of::<Input>(), 176);
         assert_eq!(size_of::<Params>(), 400);
-        assert_eq!(size_of::<Instance>(), 124);
+        assert_eq!(size_of::<Instance>(), 128);
         let hiz = include_str!("hiz.wgsl");
         for source in [
             include_str!("cull.wgsl"),

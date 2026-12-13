@@ -22,13 +22,22 @@ use crate::{
     wind::WIND_WGSL,
 };
 
-const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const FIELD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const TERRAIN_WGSL: &str = include_str!("terrain.wgsl");
 const COMMON_WGSL: &str = include_str!("common.wgsl");
 /// Size of BladeShape in common.wgsl: one compacted grass blade.
-const BLADE_BYTES: u64 = 64;
+const BLADE_BYTES: u64 = 80;
+
+/// Wind clock of the previous frame, for motion vectors. Shaders evaluate the wind again at
+/// this time; a paused clock or an implausible step gives zero vegetation motion.
+fn previous_time(time: f32, delta: f32) -> f32 {
+    if (0.0..=0.25).contains(&delta) {
+        time - delta
+    } else {
+        time
+    }
+}
 
 /// Curve segments for a grass tile: full detail within a quarter of the near distance, then
 /// falling with projected size (at least two) until three near distances, then one.
@@ -628,6 +637,7 @@ impl VegetationRenderer {
         ];
         let [wind, mut wind_ext] = view.scene.wind.gpu();
         wind_ext[1] = view.frame.time;
+        wind_ext[2] = previous_time(view.frame.time, view.frame.delta);
         uniform.wind = wind;
         uniform.wind_ext = wind_ext;
         uniform.field = [
@@ -1093,7 +1103,9 @@ fn plant_pipeline(
     let blade = [wgpu::VertexBufferLayout {
         array_stride: BLADE_BYTES,
         step_mode: wgpu::VertexStepMode::Instance,
-        attributes: &wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4],
+        attributes: &wgpu::vertex_attr_array![
+            0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4,4=>Float32x4
+        ],
     }];
     let shadow = vertex == "shadow_vs";
     let mesh = shadow || vertex == "model_vs";
@@ -1106,14 +1118,14 @@ fn plant_pipeline(
         wgpu::VertexBufferLayout {
             array_stride: scatter::INSTANCE_STRIDE,
             step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4],
+            attributes: &wgpu::vertex_attr_array![
+                3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4
+            ],
         },
     ];
-    let targets = [Some(wgpu::ColorTargetState {
-        format: HDR_FORMAT,
-        blend: None,
-        write_mask: wgpu::ColorWrites::ALL,
-    })];
+    // Single-sample forward passes also write object motion (wind sway).
+    let targets = crate::render::forward_targets(samples, true);
+    let motion = samples == 1;
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(vertex),
         layout: Some(layout),
@@ -1147,12 +1159,12 @@ fn plant_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some(if shadow {
-                "shadow_fs"
-            } else if mesh {
-                "model_fs"
-            } else {
-                "plant_fs"
+            entry_point: Some(match (shadow, mesh, motion) {
+                (true, _, _) => "shadow_fs",
+                (false, true, true) => "model_motion_fs",
+                (false, true, false) => "model_fs",
+                (false, false, true) => "plant_motion_fs",
+                (false, false, false) => "plant_fs",
             }),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: if shadow { &[] } else { &targets },
@@ -1181,6 +1193,15 @@ mod tests {
         // Low tiers never exceed their own count.
         assert_eq!(blade_segments(2, 1.0, 3.0), 2);
         assert_eq!(blade_segments(1, 1.0, 3.0), 1);
+    }
+
+    #[test]
+    fn previous_wind_time_steps_back_one_frame_or_holds_still() {
+        assert_eq!(previous_time(10.0, 0.25), 9.75);
+        assert_eq!(previous_time(10.0, 0.0), 10.0);
+        // A scene reload or a stalled frame must not sweep the grass across the screen.
+        assert_eq!(previous_time(10.0, 3.0), 10.0);
+        assert_eq!(previous_time(10.0, -1.0), 10.0);
     }
 
     #[test]

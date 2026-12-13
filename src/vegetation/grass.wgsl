@@ -31,13 +31,16 @@ struct Frame {
     shadow_range: vec4<f32>,
     // xy: render size, zw: reciprocal size.
     screen: vec4<f32>,
-    // x: screen-space lighting texture valid, y: HDRI intensity relative to the sun, z: material time in seconds.
+    // x: screen-space lighting texture valid, y: HDRI intensity relative to the sun, z: material time in seconds,
+    // w: object motion enabled (valid temporal history).
     effects: vec4<f32>,
     // rgb: sun color before intensity, w: ambient source (0 procedural, 1 HDRI, 2 sky module).
     sun_color: vec4<f32>,
     // Ambient irradiance / pi as order-2 spherical harmonics (rgb per coefficient).
     ambient_sh: array<vec4<f32>, 9>,
     cloud_shadow_map: vec4<f32>,
+    // Unjittered view projection of the previous frame.
+    previous_view_projection: mat4x4<f32>,
 };
 
 struct Plant {
@@ -50,6 +53,34 @@ struct Plant {
     @location(4) shade: vec3<f32>,
     // 0 grass, 1 fern, 2 flower, 3 bush.
     @location(5) @interpolate(flat) kind: u32,
+    // Previous-frame clip position of this point, w = 0 without motion (see `previous_clip`).
+    @location(6) previous: vec4<f32>,
+};
+
+// Clip position of a point that was at `world` last frame, under the previous camera.
+fn previous_clip(world: vec3<f32>) -> vec4<f32> {
+    if frame.effects.w < 0.5 {
+        return vec4<f32>(0.0);
+    }
+    return frame.previous_view_projection * vec4<f32>(world, 1.0);
+}
+
+// Mirrors `object_motion` in scene.wgsl.
+fn object_motion(previous: vec4<f32>, position: vec3<f32>) -> vec2<f32> {
+    if previous.w <= 1.0e-6 {
+        return vec2<f32>(0.0);
+    }
+    let current = frame.previous_view_projection * vec4<f32>(position, 1.0);
+    if current.w <= 1.0e-6 {
+        return vec2<f32>(0.0);
+    }
+    let delta = (previous.xy / previous.w - current.xy / current.w) * vec2<f32>(0.5, -0.5);
+    return clamp(delta * frame.screen.xy, vec2<f32>(-16000.0), vec2<f32>(16000.0));
+}
+
+struct Shaded {
+    @location(0) color: vec4<f32>,
+    @location(1) motion: vec2<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -69,7 +100,7 @@ const TAU: f32 = 6.28318531;
 
 fn hidden_plant() -> Plant {
     return Plant(vec4<f32>(2.0, 2.0, 2.0, 1.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0),
-        vec3<f32>(0.0), vec2<f32>(0.0), vec3<f32>(0.0), 0u);
+        vec3<f32>(0.0), vec2<f32>(0.0), vec3<f32>(0.0), 0u, vec4<f32>(0.0));
 }
 
 fn bezier(p0: vec3<f32>, p1: vec3<f32>, p2: vec3<f32>, t: f32) -> vec3<f32> {
@@ -88,9 +119,9 @@ fn grass_vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
 
 @vertex
 fn compact_vs(@builtin(vertex_index) vertex: u32, @location(0) p0: vec4f, @location(1) p1: vec4f,
-    @location(2) p2: vec4f, @location(3) side: vec4f) -> Plant {
+    @location(2) p2: vec4f, @location(3) side: vec4f, @location(4) previous: vec4f) -> Plant {
     // The compaction pass already resolved placement, wind and the curve for this blade.
-    return emit_blade(vertex, BladeShape(p0, p1, p2, side));
+    return emit_blade(vertex, BladeShape(p0, p1, p2, side, previous));
 }
 
 fn shade_blade(vertex: u32, placement: Blade) -> Plant {
@@ -125,8 +156,15 @@ fn emit_blade(vertex: u32, shape: BladeShape) -> Plant {
     var color = mix(veg.grass_base.rgb, veg.grass_tip.rgb, pow(t, 0.8)) * mix(0.75, 1.2, variation);
     color = mix(color, veg.grass_dry.rgb * mix(0.55, 1.0, t), dryness);
     let occlusion = mix(0.22, 1.0, pow(t, 0.7));
+    // Same curve parameter and side offset on last frame's curve.
+    var previous = vec4<f32>(0.0);
+    if any(shape.previous != vec4<f32>(p2, p1.y)) {
+        let p1_previous = vec3<f32>(p0.x, shape.previous.w, p0.z);
+        let center_previous = bezier(p0, p1_previous, shape.previous.xyz, t);
+        previous = previous_clip(center_previous + side * half_width * side_sign);
+    }
     return Plant(frame.view_projection * vec4<f32>(world, 1.0), world, normal, color,
-        vec2<f32>(side_sign, t), vec3<f32>(occlusion, t, 0.55 - 0.3 * t), 0u);
+        vec2<f32>(side_sign, t), vec3<f32>(occlusion, t, 0.55 - 0.3 * t), 0u, previous);
 }
 
 struct Shape {
@@ -267,26 +305,40 @@ fn scatter_vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) insta
     let rotation = mat2x2<f32>(cos(yaw), sin(yaw), -sin(yaw), cos(yaw));
     let turned = rotation * shape.position.xz;
     let turned_normal = rotation * shape.normal.xz;
-    var world = root + vec3<f32>(turned.x, shape.position.y, turned.y) * scale;
+    let rest = root + vec3<f32>(turned.x, shape.position.y, turned.y) * scale;
     let normal = normalize(vec3<f32>(turned_normal.x, shape.normal.y, turned_normal.y));
 
-    let time = veg.wind_ext.y;
-    let air = wind_sample(root_xz, time, veg.wind, veg.wind_ext);
-    let lever_height = shape.lever * max(shape.position.y * scale, 0.05);
-    var offset = wind_sway(air, lever_height + 0.15 * shape.lever, settings.lod.x);
-    let speed = length(air.velocity);
-    let flutter_phase = time * (3.3 + f32(local / 48u) * 0.37) + f32(instance_seed & 255u) * 0.1;
-    offset += air.velocity / max(speed, 0.0001) * sin(flutter_phase) * 0.035 * shape.lever
-        * min(speed / 3.0, 1.0) * (0.4 + air.gust) * scale;
-    offset += field_offset(root_xz) * shape.lever * max(shape.position.y * scale, 0.1) * 0.9;
-    world += vec3<f32>(offset.x, -0.5 * dot(offset, offset) / max(lever_height + 0.1, 0.1), offset.y);
+    let field = field_offset(root_xz) * shape.lever * max(shape.position.y * scale, 0.1) * 0.9;
+    let flutter_rate = 3.3 + f32(local / 48u) * 0.37;
+    let flutter_seed = f32(instance_seed & 255u) * 0.1;
+    let world = rest + scatter_sway(veg.wind_ext.y, root_xz, shape, scale, settings.lod.x, flutter_rate,
+        flutter_seed, field);
+    var previous = vec4<f32>(0.0);
+    if frame.effects.w > 0.5 && veg.wind_ext.z != veg.wind_ext.y {
+        previous = previous_clip(rest + scatter_sway(veg.wind_ext.z, root_xz, shape, scale, settings.lod.x,
+            flutter_rate, flutter_seed, field));
+    }
 
     var color = settings.color.rgb * shape.color * tint;
     if kind == 1u && shape.uv.x > 4.0 {
         color = shape.color;
     }
     return Plant(frame.view_projection * vec4<f32>(world, 1.0), world, normal, color, shape.uv,
-        vec3<f32>(shape.occlusion, 0.7 * shape.lever, 0.25), kind + 1u);
+        vec3<f32>(shape.occlusion, 0.7 * shape.lever, 0.25), kind + 1u, previous);
+}
+
+// Wind displacement of a scattered plant vertex at `time`, plus the interaction offset.
+fn scatter_sway(time: f32, root_xz: vec2<f32>, shape: Shape, scale: f32, stiffness: f32,
+    flutter_rate: f32, flutter_seed: f32, field: vec2<f32>) -> vec3<f32> {
+    let air = wind_sample(root_xz, time, veg.wind, veg.wind_ext);
+    let lever_height = shape.lever * max(shape.position.y * scale, 0.05);
+    var offset = wind_sway(air, lever_height + 0.15 * shape.lever, stiffness);
+    let speed = length(air.velocity);
+    let flutter_phase = time * flutter_rate + flutter_seed;
+    offset += air.velocity / max(speed, 0.0001) * sin(flutter_phase) * 0.035 * shape.lever
+        * min(speed / 3.0, 1.0) * (0.4 + air.gust) * scale;
+    offset += field;
+    return vec3<f32>(offset.x, -0.5 * dot(offset, offset) / max(lever_height + 0.1, 0.1), offset.y);
 }
 
 // The following mirror `scene.wgsl` so vegetation matches the lit meshes around it.
@@ -432,6 +484,16 @@ fn cutout(kind: u32, uv: vec2<f32>) -> bool {
 
 @fragment
 fn plant_fs(input: Plant, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    return shade_procedural(input, front);
+}
+
+// Single-sample forward passes also write object motion.
+@fragment
+fn plant_motion_fs(input: Plant, @builtin(front_facing) front: bool) -> Shaded {
+    return Shaded(shade_procedural(input, front), object_motion(input.previous, input.position));
+}
+
+fn shade_procedural(input: Plant, front: bool) -> vec4<f32> {
     if cutout(input.kind, input.uv) {
         discard;
     }

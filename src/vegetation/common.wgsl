@@ -135,6 +135,46 @@ struct BladeShape {
     p2: vec4f,
     // Blade facing side direction in xz, then two unused lanes.
     side: vec4f,
+    // Previous frame's tip and middle control point height, for motion vectors. The middle
+    // point always sits above the root.
+    previous: vec4f,
+}
+
+// Lateral tip offset as a fraction of height: wind at `time`, lean and the interaction field.
+fn blade_bend(root_xz: vec2<f32>, time: f32, variation: f32, phase: f32, facing: vec2<f32>,
+    field: vec2<f32>) -> vec2<f32> {
+    // Wind: steady bend that grows with gusts, plus a traveling sway and flutter.
+    let air = wind_sample(root_xz, time, veg.wind, veg.wind_ext);
+    let speed = length(air.velocity);
+    let downwind = air.velocity / max(speed, 0.0001);
+    let stiffness = veg.grass_shape.w * mix(0.8, 1.25, variation);
+    let calm = min(speed / 3.0, 1.0);
+    let steady = (1.0 - exp(-speed * 0.11 / stiffness)) * (0.5 + 0.5 * air.gust);
+    let sway = sin(time * (2.1 + 1.3 * phase) + phase * 6.28318531 + dot(root_xz, downwind) * 0.8)
+        * (0.08 + 0.22 * air.gust) * calm / stiffness;
+    var bend = downwind * (0.8 * steady + sway)
+        + vec2<f32>(-downwind.y, downwind.x) * air.flutter * 0.1 * calm;
+    bend += facing * veg.grass_lod.w * (0.25 + 0.75 * phase);
+    bend += field * 1.25;
+    let lateral_fraction = length(bend);
+    if lateral_fraction > 0.97 {
+        bend *= 0.97 / lateral_fraction;
+    }
+    return bend;
+}
+
+// Quadratic Bezier with preserved length (Jahrmann and Wimmer 2017). Returns the tip and the
+// middle control point height.
+fn blade_curve(p0: vec3<f32>, bend: vec2<f32>, height: f32) -> vec4<f32> {
+    var p2 = p0 + vec3<f32>(bend.x * height, height * sqrt(max(1.0 - dot(bend, bend), 0.0)), bend.y * height);
+    let lateral = length(p2.xz - p0.xz) / height;
+    var p1 = p0 + vec3<f32>(0.0, height * max(1.0 - lateral, 0.05 * max(lateral, 1.0)), 0.0);
+    let chord = distance(p0, p2);
+    let polygon = distance(p0, p1) + distance(p1, p2);
+    let ratio = height / max((2.0 * chord + polygon) / 3.0, 0.0001);
+    p1 = p0 + (p1 - p0) * ratio;
+    p2 = p1 + (p2 - p1) * ratio;
+    return vec4<f32>(p2, p1.y);
 }
 
 fn blade_shape(placement: Blade) -> BladeShape {
@@ -153,38 +193,19 @@ fn blade_shape(placement: Blade) -> BladeShape {
     let variation = next_unit(&random);
     let phase = next_unit(&random);
 
-    // Wind: steady bend that grows with gusts, plus a traveling sway and flutter.
-    let time = veg.wind_ext.y;
-    let air = wind_sample(root_xz, time, veg.wind, veg.wind_ext);
-    let speed = length(air.velocity);
-    let downwind = air.velocity / max(speed, 0.0001);
-    let stiffness = veg.grass_shape.w * mix(0.8, 1.25, variation);
-    let calm = min(speed / 3.0, 1.0);
-    let steady = (1.0 - exp(-speed * 0.11 / stiffness)) * (0.5 + 0.5 * air.gust);
-    let sway = sin(time * (2.1 + 1.3 * phase) + phase * 6.28318531 + dot(root_xz, downwind) * 0.8)
-        * (0.08 + 0.22 * air.gust) * calm / stiffness;
-    var bend = downwind * (0.8 * steady + sway)
-        + vec2<f32>(-downwind.y, downwind.x) * air.flutter * 0.1 * calm;
-    bend += facing * veg.grass_lod.w * (0.25 + 0.75 * phase);
-    bend += field_offset(root_xz) * 1.25;
-    let lateral_fraction = length(bend);
-    if lateral_fraction > 0.97 {
-        bend *= 0.97 / lateral_fraction;
-    }
-
-    // Quadratic Bezier with preserved length (Jahrmann and Wimmer 2017).
+    let field = field_offset(root_xz);
     let p0 = root;
-    var p2 = root + vec3<f32>(bend.x * height, height * sqrt(max(1.0 - dot(bend, bend), 0.0)), bend.y * height);
-    let lateral = length(p2.xz - p0.xz) / height;
-    var p1 = p0 + vec3<f32>(0.0, height * max(1.0 - lateral, 0.05 * max(lateral, 1.0)), 0.0);
-    let chord = distance(p0, p2);
-    let polygon = distance(p0, p1) + distance(p1, p2);
-    let ratio = height / max((2.0 * chord + polygon) / 3.0, 0.0001);
-    p1 = p0 + (p1 - p0) * ratio;
-    p2 = p1 + (p2 - p1) * ratio;
+    let curve = blade_curve(p0, blade_bend(root_xz, veg.wind_ext.y, variation, phase, facing, field), height);
+    // The interaction field has no history here, so only wind contributes blade motion.
+    var previous = curve;
+    if veg.wind_ext.z != veg.wind_ext.y {
+        previous = blade_curve(p0, blade_bend(root_xz, veg.wind_ext.z, variation, phase, facing, field), height);
+    }
+    let p1 = vec3<f32>(p0.x, curve.w, p0.z);
+    let p2 = curve.xyz;
 
     let dry_patch = smoothstep(0.55, 0.78, value_noise(root_xz / 7.0, 0x6d2b79f5u));
     let dryness = clamp((dry_patch + max(phase - 0.85, 0.0) * 3.0) * veg.grass_base.w, 0.0, 1.0);
     return BladeShape(vec4f(p0, width), vec4f(p1, variation), vec4f(p2, dryness),
-        vec4f(-facing.y, facing.x, 0.0, 0.0));
+        vec4f(-facing.y, facing.x, 0.0, 0.0), previous);
 }

@@ -7,7 +7,7 @@ use crate::{
 use eframe::egui_wgpu::wgpu;
 use glam::{Mat4, Vec2, Vec3};
 
-const VELOCITY: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+const VELOCITY: wgpu::TextureFormat = super::VELOCITY_FORMAT;
 
 fn halton(mut i: u32, base: u32) -> f32 {
     let mut result = 0.0;
@@ -31,6 +31,8 @@ pub(super) struct Frame {
     pub previous: Mat4,
     pub jitter: Vec2,
     pub source_changed: bool,
+    /// History is continuous, so motion vectors (camera and object) are meaningful.
+    pub valid: bool,
 }
 
 impl Frame {
@@ -103,7 +105,24 @@ impl Temporal {
             super::fullscreen_pipeline(device, &shader, entry, formats)
         };
         Self {
-            motion: pipeline("motion", &[VELOCITY]),
+            // Adds the camera reprojection to the object motion written by the forward pass.
+            motion: super::fullscreen_targets(
+                device,
+                &shader,
+                "motion",
+                &[Some(wgpu::ColorTargetState {
+                    format: VELOCITY,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent::REPLACE,
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            ),
             resolve: pipeline("resolve", &[HDR_FORMAT, HDR_FORMAT]),
             visualize: pipeline("visualize", &[DISPLAY_FORMAT]),
             uniform: device.create_buffer(&wgpu::BufferDescriptor {
@@ -134,7 +153,10 @@ impl Temporal {
                 wgpu::TextureUsages::TEXTURE_BINDING,
             )
         };
-        let velocity = texture("Camera motion", VELOCITY);
+        let velocity = targets
+            .velocity
+            .clone()
+            .expect("TAA runs on single-sample targets");
         let history = std::array::from_fn(|_| texture("TAA history", HDR_FORMAT));
         let output = texture("Resolved HDR", HDR_FORMAT);
         let group =
@@ -203,6 +225,7 @@ impl Temporal {
             previous: view.view_projection,
             jitter: Vec2::ZERO,
             source_changed: enabled != self.buffers.is_some(),
+            valid: false,
         };
         if !enabled {
             self.buffers = None;
@@ -241,6 +264,7 @@ impl Temporal {
             valid: previous.is_some() as u32,
             _pad: 0,
         };
+        frame.valid = previous.is_some();
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
         self.previous = Some(camera);
         frame
@@ -264,7 +288,15 @@ impl Temporal {
                         view,
                         depth_slice: None,
                         resolve_target: None,
-                        ops: wgpu::Operations::default(),
+                        // The motion pass accumulates onto the forward pass's object motion.
+                        ops: wgpu::Operations {
+                            load: if label == "Motion vectors" {
+                                wgpu::LoadOp::Load
+                            } else {
+                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            },
+                            store: wgpu::StoreOp::Store,
+                        },
                     })
                 })
                 .collect::<Vec<_>>();
@@ -307,6 +339,7 @@ mod tests {
                 previous: vp,
                 jitter: jitter(i),
                 source_changed: false,
+                valid: true,
             };
             assert!(frame.jitter.abs().max_element() < 0.5);
             assert_eq!(frame.jitter, jitter(i + 16));

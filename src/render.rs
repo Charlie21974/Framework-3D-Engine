@@ -10,6 +10,7 @@ use wgpu::util::DeviceExt;
 
 mod cull;
 mod graph;
+mod motion;
 mod skinned;
 mod taa;
 mod upscale;
@@ -34,6 +35,9 @@ pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Standard depth: 0 at the near plane, 1 at the far plane.
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Per-pixel motion in render pixels: previous position minus current, +Y down, no jitter.
+/// Single-sample forward passes bind it as color attachment 1 (see `forward_targets`).
+pub const VELOCITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 /// The panoramas are not photometrically calibrated against the analytic sun. This keeps the
 /// sky-to-sun ratio of the original look (see scene.wgsl indirect_light).
 const HDRI_INTENSITY: f32 = 0.35;
@@ -41,9 +45,10 @@ const HDRI_INTENSITY: f32 = 0.35;
 const CASTER_STRIDE: u64 = 256;
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 11 => Float32x2];
-const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
     2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
-    6 => Float32x3, 7 => Float32x3, 8 => Float32x3, 9 => Float32x4, 10 => Float32x2
+    6 => Float32x3, 7 => Float32x3, 8 => Float32x3, 9 => Float32x4, 10 => Float32x2,
+    12 => Uint32
 ];
 /// Vertex buffer layouts of scene meshes: slot 0 per vertex, slot 1 per instance.
 pub const MESH_BUFFERS: [wgpu::VertexBufferLayout<'static>; 2] = [
@@ -81,6 +86,8 @@ struct FrameUniform {
     sun_color: [f32; 4],
     ambient_sh: [[f32; 4]; 9],
     cloud_shadow_map: [f32; 4],
+    /// Unjittered camera of the previous frame, for object motion.
+    previous_view_projection: [[f32; 4]; 4],
 }
 
 #[derive(Clone, Copy, Pod, Zeroable, PartialEq)]
@@ -90,6 +97,8 @@ struct Instance {
     normal: [[f32; 3]; 3],
     color_metallic: [f32; 4],
     roughness_selected: [f32; 2],
+    /// One plus the first vec4 of this instance's motion record (motion.rs), 0 when static.
+    motion: u32,
 }
 
 struct MeshBuffers {
@@ -222,6 +231,8 @@ struct Targets {
     display: wgpu::TextureView,
     multisampled_color: Option<wgpu::TextureView>,
     depth: wgpu::TextureView,
+    /// Motion vectors, single-sample targets only (TAA never runs with MSAA).
+    velocity: Option<wgpu::TextureView>,
     texture_id: TextureId,
 }
 
@@ -291,6 +302,9 @@ fn parallel<T: Send>(items: &mut [T], f: impl Fn(usize, &mut T) + Sync) {
 #[derive(Clone, Copy)]
 struct Candidate {
     root: bool,
+    id: u32,
+    /// Model matrix of the previous frame, equal to `model` without object motion.
+    previous: Mat4,
     transform: crate::scene::Transform,
     local: Bounds,
     instance: Instance,
@@ -346,8 +360,9 @@ pub struct HookFrame {
 }
 
 /// Extension point for systems that draw into the viewport's forward pass, such as the
-/// atmosphere module's sky or vegetation. Pipelines must target `HDR_FORMAT` color and
-/// `DEPTH_FORMAT` depth with `HookFrame::sample_count` samples. Group 0 is bound to the
+/// atmosphere module's sky or vegetation. Pipelines must use `forward_targets` color targets
+/// (HDR, plus velocity when single-sampled) and `DEPTH_FORMAT` depth with
+/// `HookFrame::sample_count` samples. Group 0 is bound to the
 /// frame uniform (`Renderer::frame_layout`) before every call.
 pub trait ViewportHook {
     /// Called once per frame before any pass is encoded.
@@ -406,6 +421,7 @@ impl EntityKey {
     }
 }
 pub struct Renderer {
+    motion: motion::Motion,
     entity_keys: Vec<EntityKey>,
     last_light: Option<Mat4>,
     reuse_inputs: bool,
@@ -486,16 +502,24 @@ impl Renderer {
         });
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Viewport uniforms"),
-            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false)],
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false),
+                // Previous transforms of moving instances (motion.rs).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
         });
-        let frame_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Viewport uniforms"),
-            layout: &frame_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: frame_uniform.as_entire_binding(),
-            }],
-        });
+        let motion = motion::Motion::new(device);
+        let frame_group =
+            motion::frame_group(device, &frame_layout, &frame_uniform, &motion.buffer);
 
         let fragment = wgpu::ShaderStages::FRAGMENT;
         let lighting_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -658,6 +682,7 @@ impl Renderer {
                 &shader,
                 &forward_layout,
                 ["mesh_vs", "mesh_fs"],
+                Some("mesh_motion_fs"),
                 &MESH_BUFFERS,
                 samples,
             ),
@@ -666,6 +691,7 @@ impl Renderer {
                 &shader,
                 &sky_layout,
                 ["sky_vs", "sky_fs"],
+                None,
                 &[],
                 samples,
             ),
@@ -701,6 +727,7 @@ impl Renderer {
         let timer = GpuTimer::new(device, &state.queue);
 
         Self {
+            motion,
             entity_keys: vec![],
             last_light: None,
             reuse_inputs: false,
@@ -999,6 +1026,10 @@ impl Renderer {
         };
         let light_view = shadow::light_view(sun);
         let receivers = self.prepare_candidates(&view, light_view);
+        // Object motion only matters while temporal history is valid. Camera cuts, the first
+        // frame and resets give every pixel zero motion, as the camera pass already does.
+        let object_motion = frame.valid && sample_count == 1;
+        self.assign_motion(object_motion);
 
         // Sun shadows: fit cascades to the visible receivers within the shadow distance.
         let wants_shadows = settings.shadows && sun_settings.intensity > 0.0 && sun.y > 0.0;
@@ -1228,12 +1259,13 @@ impl Renderer {
                 f32::from(prepass),
                 HDRI_INTENSITY,
                 view.vegetation.time,
-                0.0,
+                f32::from(object_motion),
             ],
             sun_color: (sun_color * sun_settings.color)
                 .extend(ambient_source)
                 .to_array(),
             ambient_sh: ambient.map(|coefficient| coefficient.extend(0.0).to_array()),
+            previous_view_projection: frame.previous.to_cols_array_2d(),
         };
         queue.write_buffer(&self.frame_uniform, 0, bytemuck::bytes_of(&uniforms));
         if let Some(frame) = &shadow_frame {
@@ -1418,12 +1450,32 @@ impl Renderer {
             self.screen_space.encode(&mut encoder, &mut stamps);
         }
 
+        self.encode_motion(&mut encoder);
         {
             let color = targets.multisampled_color.as_ref().unwrap_or(&targets.hdr);
             let resolve = targets.multisampled_color.as_ref().map(|_| &targets.hdr);
+            // Object motion; the TAA motion pass adds the camera reprojection afterwards.
+            let velocity = targets
+                .velocity
+                .as_ref()
+                .map(|view| wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: if temporal {
+                            wgpu::StoreOp::Store
+                        } else {
+                            wgpu::StoreOp::Discard
+                        },
+                    },
+                });
+            let attachments = [Some(color_attachment(color, resolve)), velocity];
+            let count = if attachments[1].is_some() { 2 } else { 1 };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("HDR viewport forward pass"),
-                color_attachments: &[Some(color_attachment(color, resolve))],
+                color_attachments: &attachments[..count],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth,
                     depth_ops: Some(wgpu::Operations {
@@ -1571,6 +1623,16 @@ impl Renderer {
             samples,
             wgpu::TextureUsages::TEXTURE_BINDING,
         );
+        let velocity = (samples == 1).then(|| {
+            attachment(
+                device,
+                "Motion vectors",
+                size,
+                VELOCITY_FORMAT,
+                1,
+                wgpu::TextureUsages::TEXTURE_BINDING,
+            )
+        });
         let mut egui_renderer = self.state.renderer.write();
         let texture_id = if let Some(targets) = &self.targets {
             egui_renderer.update_egui_texture_from_wgpu_texture(
@@ -1591,6 +1653,7 @@ impl Renderer {
             display,
             multisampled_color,
             depth,
+            velocity,
             texture_id,
         });
         true
@@ -1612,7 +1675,9 @@ impl Renderer {
                 !e.components
                     .contains_key(crate::material_graph::component::KEY)
             });
+        // After a frame with object motion, rebuild once so every instance returns to static.
         let unchanged = cacheable
+            && !self.motion.active
             && !self.entity_keys.is_empty()
             && self.entity_keys.len() == scene.entities.len()
             && self
@@ -1705,9 +1770,16 @@ impl Renderer {
                 normal,
                 color_metallic: [r, g, b, node.material.metallic],
                 roughness_selected: [node.material.roughness, f32::from(highlight)],
+                motion: 0,
             };
+            // Newly shown or spawned entities start without motion.
+            let previous = old
+                .filter(|c| c.id == node.id)
+                .map_or(model, |c| motion::previous_model(c.model, model));
             *slot = Some(Candidate {
                 root: node.parent.is_none(),
+                id: node.id,
+                previous,
                 transform: node.transform,
                 local,
                 entity,
@@ -2229,15 +2301,44 @@ fn depth_pipeline(
     })
 }
 
+/// Color targets of a forward pass pipeline. Single-sample passes also bind the velocity
+/// target; pipelines without object motion (sky, translucent hooks) leave it unwritten.
+pub fn forward_targets(
+    sample_count: u32,
+    writes_motion: bool,
+) -> Vec<Option<wgpu::ColorTargetState>> {
+    let mut targets = vec![Some(wgpu::ColorTargetState {
+        format: HDR_FORMAT,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
+    if sample_count == 1 {
+        targets.push(Some(wgpu::ColorTargetState {
+            format: VELOCITY_FORMAT,
+            blend: None,
+            write_mask: if writes_motion {
+                wgpu::ColorWrites::ALL
+            } else {
+                wgpu::ColorWrites::empty()
+            },
+        }));
+    }
+    targets
+}
+
+/// `motion` is the fragment entry that also writes object motion, used for single-sample
+/// pipelines. Without it the velocity target is left untouched.
 fn color_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     [vertex, fragment]: [&str; 2],
+    motion: Option<&str>,
     buffers: &[wgpu::VertexBufferLayout<'_>],
     sample_count: u32,
 ) -> wgpu::RenderPipeline {
     let draws_geometry = !buffers.is_empty();
+    let motion = motion.filter(|_| sample_count == 1);
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(fragment),
         layout: Some(layout),
@@ -2256,13 +2357,9 @@ fn color_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some(fragment),
+            entry_point: Some(motion.unwrap_or(fragment)),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: HDR_FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &forward_targets(sample_count, motion.is_some()),
         }),
         multiview: None,
         cache: None,
@@ -2274,6 +2371,19 @@ fn fullscreen_pipeline(
     shader: &wgpu::ShaderModule,
     entry: &'static str,
     formats: &[wgpu::TextureFormat],
+) -> wgpu::RenderPipeline {
+    let targets = formats
+        .iter()
+        .map(|&format| Some(format.into()))
+        .collect::<Vec<_>>();
+    fullscreen_targets(device, shader, entry, &targets)
+}
+
+fn fullscreen_targets(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    entry: &'static str,
+    targets: &[Option<wgpu::ColorTargetState>],
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(entry),
@@ -2291,10 +2401,7 @@ fn fullscreen_pipeline(
             module: shader,
             entry_point: Some(entry),
             compilation_options: Default::default(),
-            targets: &formats
-                .iter()
-                .map(|&format| Some(format.into()))
-                .collect::<Vec<_>>(),
+            targets,
         }),
         multiview: None,
         cache: None,
@@ -2309,10 +2416,12 @@ mod tests {
     fn frame_uniform_matches_the_wgsl_layout() {
         // 3 mat4 + 4 vec4 prefix, view, 4 cascades, 7 vec4, 9 SH coefficients, cloud
         // shadow map.
+        // Previous view projection appended for object motion.
         assert_eq!(
             size_of::<FrameUniform>(),
-            192 + 64 + 64 + 256 + 112 + 144 + 16
+            192 + 64 + 64 + 256 + 112 + 144 + 16 + 64
         );
+        assert_eq!(size_of::<Instance>(), 128);
         assert_eq!(size_of::<FrameUniform>() % 16, 0);
     }
 
