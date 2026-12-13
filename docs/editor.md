@@ -45,9 +45,17 @@ Changes are saved to `<config>/Framework3D/keybindings.json` next to `layouts.js
 
 Drag with the right mouse button to look around: the camera turns in place and does not orbit a pivot. Drag with the middle button to pan, and scroll to move toward or away from the point in the centre of the view. Hold the right button and press **W A S D** to fly, with **Q** and **E** to sink and rise. Hold **Shift** to fly four times faster. While flying, the wheel sets the fly speed (0.5 to 500 m/s, starting at 8 m/s) instead of zooming. Shortcuts stay quiet while the right button is held over the viewport, so W and E do not switch gizmo modes. Flying is off in Play mode, where the character owns WASD.
 
+## Graphics settings
+
+The **Graphics** menu and Project Settings share one set of collapsible sections: Preset, Upscaling, Anti-aliasing, Shadows, Ambient occlusion, Effects, Performance (dynamic resolution, render scale, culling, LOD) and Display (VSync and the performance overlay). Hover a control for its cost or benefit. Changing any individual setting marks the preset as Custom. Under **Upscaling**, a line such as "1280 × 720 → 1920 × 1080" shows the render size and the viewport size it is reconstructed to.
+
+## Performance overlay
+
+A semi-transparent overlay in the top-left of the viewport. **Minimal** shows FPS and frame time. **Detailed** adds GPU time, average and 95th/99th percentile frame times over the last 240 frames, a frame-time graph with 16.7 ms and 33.3 ms guide lines, the render and viewport resolution with the upscaler mode, and the four slowest GPU passes. Choose **Off**, **Minimal** or **Detailed** in Graphics → Display. The choice is saved to `<config>/Framework3D/overlay.json`.
+
 ## VSync
 
-**Project Settings** and the toolbar **Graphics** menu have a **VSync** checkbox. Turn it off to present frames as soon as they are ready, which raises the frame rate but may tear. The windowing backend fixes VSync when the window is created, so the change applies on the next start and the panel says so until then. The choice is saved to `<config>/Framework3D/preferences.json`. Benchmarks always run without VSync.
+The **Display** section has a **VSync** checkbox. Turn it off to present frames as soon as they are ready, which raises the frame rate but may tear. The windowing backend fixes VSync when the window is created, so the change applies on the next start and the panel says so until then. The choice is saved to `<config>/Framework3D/preferences.json`. Benchmarks always run without VSync.
 
 ## Editing and play
 
