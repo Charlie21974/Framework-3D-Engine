@@ -1,6 +1,6 @@
-//! AMD FidelityFX Super Resolution 3.1 through the signed FidelityFX API library.
+//! Temporal FSR 3.1 and FSR 4 through the signed FSR SDK Vulkan loader.
 //!
-//! FSR 3.1 replaces TAA: the scene renders jittered at the render size, and FSR resolves colour,
+//! Temporal FSR replaces TAA: the scene renders jittered at the render size, and FSR resolves colour,
 //! depth, motion vectors and exposure into an anti-aliased image at the output size. It runs on
 //! the Vulkan device from `gpu.rs` only. When the library is missing, the device is not Vulkan or
 //! context creation fails, [`status`] says why and the renderer uses FSR 1 instead.
@@ -19,10 +19,15 @@ use eframe::egui_wgpu::wgpu;
 use glam::Vec2;
 use std::{path::PathBuf, sync::Mutex, time::Instant};
 
-/// File name of the signed FidelityFX API library (FidelityFX SDK 1.1.4).
-pub const LIBRARY: &str = "amd_fidelityfx_vk.dll";
+/// File name of the signed FidelityFX API library (FSR SDK 2.4.0).
+pub const LIBRARY: &str = "amd_fidelityfx_loader_vk.dll";
+pub const LIBRARIES: [&str; 3] = [
+    LIBRARY,
+    "amd_fidelityfx_upscaler_vk.dll",
+    "amd_fidelityfx_framegeneration_vk.dll",
+];
 
-/// Whether FSR 3.1 can run, for the settings menu.
+/// Whether a temporal FSR family can run, for the settings menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     /// The renderer has not checked yet.
@@ -33,18 +38,21 @@ pub enum Status {
     Unavailable(String),
 }
 
-static STATUS: Mutex<Status> = Mutex::new(Status::Unchecked);
+static STATUS: Mutex<[Status; 2]> = Mutex::new([Status::Unchecked, Status::Unchecked]);
+static GENERATION: Mutex<Option<[bool; 2]>> = Mutex::new(Some([false; 2]));
 
-/// The current FSR 3.1 availability. Updated when the renderer starts and when a context fails.
-pub fn status() -> Status {
+pub fn generation_modes() -> Option<[bool; 2]> {
+    GENERATION.lock().map_or(Some([false; 2]), |s| *s)
+}
+pub fn status(ml: bool) -> Status {
     STATUS
         .lock()
-        .map_or(Status::Unchecked, |status| status.clone())
+        .map_or(Status::Unchecked, |s| s[ml as usize].clone())
 }
 
-fn set_status(status: Status) {
+fn set_status(ml: bool, status: Status) {
     if let Ok(mut current) = STATUS.lock() {
-        *current = status;
+        current[ml as usize] = status;
     }
 }
 
@@ -112,8 +120,8 @@ pub struct Fsr3 {
     device: wgpu::Device,
     api: ffi::Api,
     context: Option<ffi::Context>,
-    /// A context failed; stay on FSR 1 for the rest of the session.
-    failed: bool,
+    active_ml: bool,
+    providers: [Option<u64>; 2],
     exposure_pipeline: wgpu::ComputePipeline,
     exposure: wgpu::Texture,
     exposure_group: Option<wgpu::BindGroup>,
@@ -122,18 +130,68 @@ pub struct Fsr3 {
     last_dispatch: Option<Instant>,
 }
 
+// Names are SDK display strings. Only the matching query result supplies the opaque ID.
+fn provider(list: &[(u64, String)], ml: bool) -> Result<(u64, String), String> {
+    let prefix = if ml { "4." } else { "3.1." };
+    list.iter()
+        .find(|(_, name)| {
+            name.split(|c: char| !c.is_ascii_digit() && c != '.')
+                .any(|part| part.starts_with(prefix))
+        })
+        .cloned()
+        .ok_or_else(|| format!("SDK did not report a {prefix}x provider for this device"))
+}
+
 impl Fsr3 {
     /// Loads the library and checks the device. Records the outcome in [`status`].
     pub fn new(device: &wgpu::Device) -> Option<Self> {
         match ffi::Api::load(device) {
-            Ok((api, version)) => {
-                eprintln!("FSR 3.1 available ({version})");
-                set_status(Status::Ready(version));
-                Some(Self::with_api(device, api))
+            Ok(api) => {
+                let mut renderer = Self::with_api(device, api);
+                let versions = renderer.api.providers(device, 0x10000);
+                for ml in [false, true] {
+                    let result = versions.as_ref().map_err(Clone::clone).and_then(|list| {
+                        let (id, name) = provider(list, ml)?;
+                        let probe =
+                            ffi::Context::create(&renderer.api, device, [1280, 720], false, id)?;
+                        probe.destroy(&renderer.api);
+                        renderer.providers[ml as usize] = Some(id);
+                        Ok(name)
+                    });
+                    let status = match result {
+                        Ok(name) => Status::Ready(name),
+                        Err(e) => Status::Unavailable(e),
+                    };
+                    eprintln!("FSR {}: {status:?}", if ml { "4" } else { "3.1" });
+                    set_status(ml, status);
+                }
+                #[cfg(windows)]
+                if crate::gpu::capabilities().probe_generation {
+                    // FG shader compilation can take seconds. The worker owns its
+                    // library handle and device clone and never submits queue work.
+                    let device = device.clone();
+                    if let Ok(mut modes) = GENERATION.lock() {
+                        *modes = None;
+                    }
+                    std::thread::spawn(move || {
+                        let result = ffi::Api::load(&device)
+                            .and_then(|api| ffi::generation::probe(&api, &device));
+                        let available = result.unwrap_or_else(|e| {
+                            eprintln!("FG query failed: {e}");
+                            [false; 2]
+                        });
+                        if let Ok(mut modes) = GENERATION.lock() {
+                            *modes = Some(available);
+                        }
+                    });
+                }
+                Some(renderer)
             }
             Err(reason) => {
-                eprintln!("FSR 3.1 unavailable: {reason}; FSR 1 is used instead");
-                set_status(Status::Unavailable(reason));
+                eprintln!("FSR unavailable: {reason}");
+                for ml in [false, true] {
+                    set_status(ml, Status::Unavailable(reason.clone()));
+                }
                 None
             }
         }
@@ -141,11 +199,11 @@ impl Fsr3 {
 
     fn with_api(device: &wgpu::Device, api: ffi::Api) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("FSR 3.1 exposure"),
+            label: Some("FSR exposure"),
             source: wgpu::ShaderSource::Wgsl(EXPOSURE_SHADER.into()),
         });
         let exposure_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("FSR 3.1 exposure"),
+            label: Some("FSR exposure"),
             layout: None,
             module: &shader,
             entry_point: Some("copy_exposure"),
@@ -153,7 +211,7 @@ impl Fsr3 {
             cache: None,
         });
         let exposure = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("FSR 3.1 exposure"),
+            label: Some("FSR exposure"),
             size: wgpu::Extent3d {
                 width: 1,
                 height: 1,
@@ -170,7 +228,8 @@ impl Fsr3 {
             device: device.clone(),
             api,
             context: None,
-            failed: false,
+            active_ml: false,
+            providers: [None; 2],
             exposure_pipeline,
             exposure,
             exposure_group: None,
@@ -182,11 +241,15 @@ impl Fsr3 {
 
     /// Makes sure a context exists for this output size. Returns false, after recording the
     /// reason, when FSR 3.1 cannot run; the caller then uses FSR 1.
-    pub fn ensure(&mut self, device: &wgpu::Device, output: [u32; 2]) -> bool {
-        if self.failed {
+    pub fn ensure(&mut self, device: &wgpu::Device, output: [u32; 2], ml: bool) -> bool {
+        self.try_provider(device, output, ml) || (ml && self.try_provider(device, output, false))
+    }
+
+    fn try_provider(&mut self, device: &wgpu::Device, output: [u32; 2], ml: bool) -> bool {
+        let Some(id) = self.providers[ml as usize] else {
             return false;
-        }
-        if self.context.as_ref().is_some_and(|c| c.display == output) {
+        };
+        if self.active_ml == ml && self.context.as_ref().is_some_and(|c| c.display == output) {
             return true;
         }
         if let Some(old) = self.context.take() {
@@ -195,18 +258,20 @@ impl Fsr3 {
             old.destroy(&self.api);
         }
         let debug = std::env::var_os("FRAMEWORK_FSR3_DEBUG").is_some();
-        match ffi::Context::create(&self.api, device, output, debug) {
+        match ffi::Context::create(&self.api, device, output, debug, id) {
             Ok(context) => {
+                self.active_ml = ml;
                 self.context = Some(context);
                 self.last_dispatch = None;
                 true
             }
             Err(reason) => {
-                eprintln!("FSR 3.1 context creation failed: {reason}; using FSR 1");
-                set_status(Status::Unavailable(format!(
-                    "Context creation failed: {reason}"
-                )));
-                self.failed = true;
+                eprintln!("FSR context creation failed: {reason}");
+                set_status(
+                    ml,
+                    Status::Unavailable(format!("Context creation failed: {reason}")),
+                );
+                self.providers[ml as usize] = None;
                 false
             }
         }
@@ -221,7 +286,7 @@ impl Fsr3 {
             .is_none_or(|o| o.texture.width() != size[0] || o.texture.height() != size[1]);
         if stale {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("FSR 3.1 output"),
+                label: Some("FSR output"),
                 size: wgpu::Extent3d {
                     width: size[0],
                     height: size[1],
@@ -262,7 +327,7 @@ impl Fsr3 {
         };
         let group = self.exposure_group.get_or_insert_with(|| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("FSR 3.1 exposure"),
+                label: Some("FSR exposure"),
                 layout: &self.exposure_pipeline.get_bind_group_layout(0),
                 entries: &[
                     wgpu::BindGroupEntry {
@@ -278,10 +343,12 @@ impl Fsr3 {
                 ],
             })
         });
-        let timing = stamps.as_mut().and_then(|s| s.span("FSR 3.1"));
+        let timing = stamps
+            .as_mut()
+            .and_then(|s| s.span(if self.active_ml { "FSR 4" } else { "FSR 3.1" }));
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("FSR 3.1 exposure"),
+                label: Some("FSR exposure"),
                 timestamp_writes: timing.map(|(query_set, begin, _)| {
                     wgpu::ComputePassTimestampWrites {
                         query_set,
@@ -316,7 +383,7 @@ impl Fsr3 {
         let new_encoder = |label| {
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
         };
-        let scene = std::mem::replace(encoder, new_encoder("FSR 3.1")).finish();
+        let scene = std::mem::replace(encoder, new_encoder("FSR")).finish();
 
         let render_size = [inputs.color.width(), inputs.color.height()];
         let now = Instant::now();
@@ -349,11 +416,13 @@ impl Fsr3 {
             },
         );
         if let Err(reason) = result {
-            eprintln!("FSR 3.1 dispatch failed: {reason}");
+            eprintln!("FSR dispatch failed: {reason}");
+            self.providers[self.active_ml as usize] = None;
+            set_status(self.active_ml, Status::Unavailable(reason));
         }
         if let Some((query_set, _, end)) = timing {
             encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("FSR 3.1 end"),
+                label: Some("FSR end"),
                 timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
                     query_set,
                     beginning_of_pass_write_index: None,
@@ -391,7 +460,7 @@ pub(crate) use ffi::generation::Generation;
 #[cfg(windows)]
 mod ffi {
     //! Hand-written bindings for the parts of `ffx_api.h`, `ffx_api_types.h`, `ffx_upscale.h`
-    //! and `vk/ffx_api_vk.h` (FidelityFX SDK 1.1.4, `third_party/ffx/`) used here.
+    //! and `vk/ffx_api_vk.h` (FSR SDK 2.4.0, `third_party/ffx/`) used here.
     use super::{LIBRARY, library_path};
     use ash::vk::{self, Handle};
     use eframe::egui_wgpu::wgpu;
@@ -411,7 +480,7 @@ mod ffi {
     type DispatchFn = unsafe extern "C" fn(*mut RawContext, *const Header) -> ReturnCode;
 
     const RETURN_OK: ReturnCode = 0;
-    const CREATE_CONTEXT_DESC_TYPE_BACKEND_VK: u64 = 0x3;
+    const CREATE_CONTEXT_DESC_TYPE_BACKEND_VK: u64 = 0x0100_0003;
     const QUERY_DESC_TYPE_GET_VERSIONS: u64 = 4;
     const CREATE_CONTEXT_DESC_TYPE_UPSCALE: u64 = 0x0001_0000;
     const DISPATCH_DESC_TYPE_UPSCALE: u64 = 0x0001_0001;
@@ -601,7 +670,7 @@ mod ffi {
             String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
         };
         let kind = if kind == 0 { "error" } else { "warning" };
-        eprintln!("FSR 3.1 {kind}: {}", text.trim_end());
+        eprintln!("FSR {kind}: {}", text.trim_end());
     }
 
     static DEVICE_PROC_ADDR: std::sync::OnceLock<vk::PFN_vkGetDeviceProcAddr> =
@@ -638,8 +707,8 @@ mod ffi {
     }
 
     impl Api {
-        /// Checks the device, loads the library and returns it with the upscaler version.
-        pub fn load(device: &wgpu::Device) -> Result<(Self, String), String> {
+        /// Checks the device and loads the SDK entry points.
+        pub fn load(device: &wgpu::Device) -> Result<Self, String> {
             if !crate::gpu::capabilities().vulkan {
                 return Err("Needs the Vulkan renderer; this device runs on another API".into());
             }
@@ -676,27 +745,32 @@ mod ffi {
                 dispatch,
                 _library: library,
             };
-            let version = api
-                .upscaler_version()
-                .ok_or_else(|| format!("{LIBRARY} offers no upscaler"))?;
-            Ok((api, version))
+            Ok(api)
         }
 
-        /// Newest upscaler version the library provides, such as "FSR 3.1.4".
-        fn upscaler_version(&self) -> Option<String> {
+        pub fn providers(
+            &self,
+            device: &wgpu::Device,
+            ty: u64,
+        ) -> Result<Vec<(u64, String)>, String> {
+            let mut backend = CreateBackendVk::new(device)?;
             let mut count = 0u64;
             let mut query = QueryVersions {
                 header: Header::new(QUERY_DESC_TYPE_GET_VERSIONS),
-                create_desc_type: CREATE_CONTEXT_DESC_TYPE_UPSCALE,
-                device: null_mut(),
+                create_desc_type: ty,
+                device: std::ptr::addr_of_mut!(backend.device).cast(),
                 output_count: &mut count,
                 version_ids: null_mut(),
                 version_names: null_mut(),
             };
+            query.header.next = &mut backend.header;
             // SAFETY: a valid versions query without a context, as documented in ffx_api.h.
             let code = unsafe { (self.query)(null_mut(), &mut query.header) };
-            if code != RETURN_OK || count == 0 {
-                return None;
+            if code != RETURN_OK {
+                return Err(describe(code));
+            }
+            if count == 0 || count > 1024 {
+                return Err(format!("Unexpected provider count {count}"));
             }
             let mut ids = vec![0u64; count as usize];
             let mut names = vec![null::<c_char>(); count as usize];
@@ -706,13 +780,77 @@ mod ffi {
             // SAFETY: both arrays hold `count` entries.
             let code = unsafe { (self.query)(null_mut(), &mut query.header) };
             if code != RETURN_OK {
-                return None;
+                return Err(describe(code));
             }
-            // The default (newest) provider comes first.
-            let name = names.first().copied().filter(|name| !name.is_null())?;
-            // SAFETY: FFX returns static NUL-terminated names.
-            let name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
-            Some(format!("FSR {name}"))
+            let list: Vec<_> = ids
+                .into_iter()
+                .zip(names)
+                .take(count as usize)
+                .filter_map(|(id, name)| {
+                    if name.is_null() {
+                        return None;
+                    }
+                    // SAFETY: copy the SDK-owned NUL-terminated string before unloading.
+                    Some((
+                        id,
+                        unsafe { CStr::from_ptr(name) }
+                            .to_string_lossy()
+                            .into_owned(),
+                    ))
+                })
+                .collect();
+            eprintln!("FFX {ty:#x} providers: {list:?}");
+            Ok(list)
+        }
+    }
+
+    #[repr(C)]
+    struct Override {
+        header: Header,
+        id: u64,
+    }
+    #[repr(C)]
+    struct ApiVersion {
+        header: Header,
+        version: u32,
+    }
+    impl ApiVersion {
+        fn chain(ty: u64, version: u32, pin: &mut Override) -> Self {
+            Self {
+                header: Header {
+                    ty,
+                    next: &mut pin.header,
+                },
+                version,
+            }
+        }
+    }
+    impl Override {
+        fn new(id: u64, backend: &mut CreateBackendVk) -> Self {
+            Self {
+                header: Header {
+                    ty: 5,
+                    next: &mut backend.header,
+                },
+                id,
+            }
+        }
+    }
+    impl CreateBackendVk {
+        fn new(device: &wgpu::Device) -> Result<Self, String> {
+            let hal = unsafe { device.as_hal::<Vulkan>() }.ok_or("Not a Vulkan device")?;
+            DEVICE_PROC_ADDR.get_or_init(|| {
+                hal.shared_instance()
+                    .raw_instance()
+                    .fp_v1_0()
+                    .get_device_proc_addr
+            });
+            Ok(Self {
+                header: Header::new(CREATE_CONTEXT_DESC_TYPE_BACKEND_VK),
+                device: hal.raw_device().handle(),
+                physical_device: hal.raw_physical_device(),
+                get_device_proc_addr: device_proc_addr,
+            })
         }
     }
 
@@ -768,19 +906,13 @@ mod ffi {
             device: &wgpu::Device,
             display: [u32; 2],
             debug: bool,
+            id: u64,
         ) -> Result<Self, String> {
-            // SAFETY: the handles are only passed to FFX, which uses them on this thread.
+            let mut backend = CreateBackendVk::new(device)?;
             let hal = unsafe { device.as_hal::<Vulkan>() }.ok_or("Not a Vulkan device")?;
-            let instance = hal.shared_instance().raw_instance();
-            let mut backend = CreateBackendVk {
-                header: Header::new(CREATE_CONTEXT_DESC_TYPE_BACKEND_VK),
-                device: hal.raw_device().handle(),
-                physical_device: hal.raw_physical_device(),
-                get_device_proc_addr: {
-                    DEVICE_PROC_ADDR.get_or_init(|| instance.fp_v1_0().get_device_proc_addr);
-                    device_proc_addr
-                },
-            };
+            let mut pin = Override::new(id, &mut backend);
+            // Header ABI version, independent of the runtime provider ID.
+            let mut version = ApiVersion::chain(0x1000b, (4 << 22) | (1 << 12) | 2, &mut pin);
             let mut flags = UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE;
             if debug {
                 flags |= UPSCALE_ENABLE_DEBUG_CHECKING;
@@ -792,7 +924,7 @@ mod ffi {
                 max_upscale_size: display.into(),
                 message: Some(message),
             };
-            create.header.next = &mut backend.header;
+            create.header.next = &mut version.header;
             let mut raw: RawContext = null_mut();
             // SAFETY: the descriptor chain matches ffx_upscale.h and vk/ffx_api_vk.h and
             // outlives the call.
@@ -928,8 +1060,11 @@ mod ffi {
     pub enum Api {}
 
     impl Api {
-        pub fn load(_: &wgpu::Device) -> Result<(Self, String), String> {
-            Err("FSR 3.1 is only bundled for Windows".into())
+        pub fn load(_: &wgpu::Device) -> Result<Self, String> {
+            Err("FSR is only bundled for Windows".into())
+        }
+        pub fn providers(&self, _: &wgpu::Device, _: u64) -> Result<Vec<(u64, String)>, String> {
+            match *self {}
         }
     }
 
@@ -957,7 +1092,13 @@ mod ffi {
     }
 
     impl Context {
-        pub fn create(api: &Api, _: &wgpu::Device, _: [u32; 2], _: bool) -> Result<Self, String> {
+        pub fn create(
+            api: &Api,
+            _: &wgpu::Device,
+            _: [u32; 2],
+            _: bool,
+            _: u64,
+        ) -> Result<Self, String> {
             match *api {}
         }
 
@@ -999,10 +1140,24 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn provider_selection_preserves_the_opaque_query_id() {
+        let list = vec![
+            (73, "FSR 2.3.4".into()),
+            (39, "4.1.2".into()),
+            (12, "FSR 3.1.6".into()),
+        ];
+        assert_eq!(provider(&list, true).unwrap().0, 39);
+        assert_eq!(provider(&list, false).unwrap().0, 12);
+        assert!(provider(&list[..1], true).is_err());
+    }
+
     #[cfg(windows)]
     #[test]
     fn bundled_library_is_found() {
         let path = library_path().expect("third_party/ffx holds the FidelityFX library");
-        assert!(path.ends_with(LIBRARY));
+        for name in LIBRARIES {
+            assert!(path.with_file_name(name).is_file());
+        }
     }
 }

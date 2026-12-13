@@ -1955,9 +1955,11 @@ fn main() -> eframe::Result {
         ui::preferences::Preferences::load().latency
     };
     latency::set_running(latency);
-    let frame_generation = detected
+    let generation_mode = detected
         .as_ref()
-        .is_some_and(|(_, game)| game.frame_generation);
+        .map(|(_, game)| game.frame_generation)
+        .unwrap_or_default();
+    let frame_generation = generation_mode != export::FrameGeneration::Off;
     if let Some((dir, game)) = detected {
         title = game.name;
         fullscreen = game.fullscreen;
@@ -1997,7 +1999,11 @@ fn main() -> eframe::Result {
             descriptor
         });
         // On Vulkan, open the device ourselves to enable optional extensions (Anti-Lag 2).
-        if let Some(existing) = gpu::setup(setup, frame_generation) {
+        if let Some(existing) = gpu::setup(
+            setup,
+            generation_mode,
+            launch.game.is_none() && launch.capture.is_none() && !launch.benchmark,
+        ) {
             options.wgpu_options.wgpu_setup = existing;
         }
     }

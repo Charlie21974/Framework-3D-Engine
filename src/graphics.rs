@@ -14,10 +14,15 @@ pub enum Upscaler {
     Fsr3Balanced,
     Fsr3Performance,
     Fsr3UltraPerformance,
+    Fsr4NativeAa,
+    Fsr4Quality,
+    Fsr4Balanced,
+    Fsr4Performance,
+    Fsr4UltraPerformance,
 }
 
 impl Upscaler {
-    const MODES: [(Self, &'static str); 10] = [
+    const MODES: [(Self, &'static str); 15] = [
         (Self::Off, "Off"),
         (Self::FsrNativeAa, "FSR 1 Native AA"),
         (Self::FsrQuality, "FSR 1 Quality"),
@@ -28,10 +33,28 @@ impl Upscaler {
         (Self::Fsr3Balanced, "FSR 3.1 Balanced"),
         (Self::Fsr3Performance, "FSR 3.1 Performance"),
         (Self::Fsr3UltraPerformance, "FSR 3.1 Ultra Performance"),
+        (Self::Fsr4NativeAa, "FSR 4 ML Native AA"),
+        (Self::Fsr4Quality, "FSR 4 ML Quality"),
+        (Self::Fsr4Balanced, "FSR 4 ML Balanced"),
+        (Self::Fsr4Performance, "FSR 4 ML Performance"),
+        (Self::Fsr4UltraPerformance, "FSR 4 ML Ultra Performance"),
     ];
 
-    /// FSR 3.1 modes, which replace TAA with temporal upscaling.
+    /// Temporal FSR modes, which replace TAA with temporal upscaling.
     pub fn fsr3(self) -> bool {
+        self.ml() || self.legacy()
+    }
+    pub fn ml(self) -> bool {
+        matches!(
+            self,
+            Self::Fsr4NativeAa
+                | Self::Fsr4Quality
+                | Self::Fsr4Balanced
+                | Self::Fsr4Performance
+                | Self::Fsr4UltraPerformance
+        )
+    }
+    fn legacy(self) -> bool {
         matches!(
             self,
             Self::Fsr3NativeAa
@@ -42,13 +65,16 @@ impl Upscaler {
         )
     }
 
-    /// The FSR 1 mode with the same ratio, used when FSR 3.1 is unavailable.
+    /// The FSR 1 mode with the same ratio, used when temporal FSR is unavailable.
     pub fn fsr1_fallback(self) -> Self {
         match self {
-            Self::Fsr3NativeAa => Self::FsrNativeAa,
-            Self::Fsr3Quality => Self::FsrQuality,
-            Self::Fsr3Balanced => Self::FsrBalanced,
-            Self::Fsr3Performance | Self::Fsr3UltraPerformance => Self::FsrPerformance,
+            Self::Fsr3NativeAa | Self::Fsr4NativeAa => Self::FsrNativeAa,
+            Self::Fsr3Quality | Self::Fsr4Quality => Self::FsrQuality,
+            Self::Fsr3Balanced | Self::Fsr4Balanced => Self::FsrBalanced,
+            Self::Fsr3Performance
+            | Self::Fsr4Performance
+            | Self::Fsr3UltraPerformance
+            | Self::Fsr4UltraPerformance => Self::FsrPerformance,
             other => other,
         }
     }
@@ -62,11 +88,11 @@ impl Upscaler {
 
     pub fn ratio(self) -> f64 {
         match self {
-            Self::Off | Self::FsrNativeAa | Self::Fsr3NativeAa => 1.0,
-            Self::FsrQuality | Self::Fsr3Quality => 1.5,
-            Self::FsrBalanced | Self::Fsr3Balanced => 1.7,
-            Self::FsrPerformance | Self::Fsr3Performance => 2.0,
-            Self::Fsr3UltraPerformance => 3.0,
+            Self::Off | Self::FsrNativeAa | Self::Fsr3NativeAa | Self::Fsr4NativeAa => 1.0,
+            Self::FsrQuality | Self::Fsr3Quality | Self::Fsr4Quality => 1.5,
+            Self::FsrBalanced | Self::Fsr3Balanced | Self::Fsr4Balanced => 1.7,
+            Self::FsrPerformance | Self::Fsr3Performance | Self::Fsr4Performance => 2.0,
+            Self::Fsr3UltraPerformance | Self::Fsr4UltraPerformance => 3.0,
         }
     }
 
@@ -337,6 +363,23 @@ impl Upscaler {
                 "FSR 3.1 renders at 1/3 per axis (about 11% of the pixels), in place of TAA. \
                  Meant for very high output resolutions"
             }
+            Self::Fsr4NativeAa => {
+                "FSR 4 ML temporal anti-aliasing at 100% scale, in place of TAA. No resolution saving"
+            }
+            Self::Fsr4Quality => {
+                "FSR 4 ML renders at 1/1.5 per axis (about 44% of the pixels) and reconstructs \
+                 detail over time, in place of TAA"
+            }
+            Self::Fsr4Balanced => {
+                "FSR 4 ML renders at 1/1.7 per axis (about 35% of the pixels), in place of TAA"
+            }
+            Self::Fsr4Performance => {
+                "FSR 4 ML renders at 1/2 per axis (25% of the pixels), in place of TAA"
+            }
+            Self::Fsr4UltraPerformance => {
+                "FSR 4 ML renders at 1/3 per axis (about 11% of the pixels), in place of TAA. \
+                 Meant for very high output resolutions"
+            }
         }
     }
 }
@@ -348,9 +391,9 @@ enum Fsr3 {
 }
 
 impl Fsr3 {
-    fn current() -> Self {
+    fn current(ml: bool) -> Self {
         use crate::render::fsr3::Status;
-        match crate::render::fsr3::status() {
+        match crate::render::fsr3::status(ml) {
             Status::Ready(version) => Self::Ready(version),
             Status::Unavailable(reason) => Self::Unavailable(reason),
             Status::Unchecked => Self::Unavailable("The renderer has not started yet".into()),
@@ -424,29 +467,34 @@ pub fn settings_ui(ui: &mut Ui, graphics: &mut Settings, gpu_timing: bool, outpu
         }
     });
     section(ui, "gfx_upscaling", "Upscaling", true, |ui| {
-        let fsr3 = Fsr3::current();
-        let (fsr1, fsr3_modes) = Upscaler::MODES.split_at(5);
-        upscaler_row(ui, graphics, fsr1, &fsr3);
-        upscaler_row(ui, graphics, fsr3_modes, &fsr3);
-        match &fsr3 {
-            Fsr3::Unavailable(reason) => {
-                let fallback = if graphics.upscaler.fsr3() {
-                    format!(
-                        " Running {} instead.",
+        let fsr3 = Fsr3::current(graphics.upscaler.ml());
+        let modes = Upscaler::MODES;
+        upscaler_row(ui, graphics, &modes[..5], &fsr3);
+        upscaler_row(ui, graphics, &modes[5..10], &Fsr3::current(false));
+        upscaler_row(ui, graphics, &modes[10..], &Fsr3::current(true));
+        if graphics.upscaler.fsr3() {
+            match &fsr3 {
+                Fsr3::Unavailable(reason) => {
+                    let fallback = if graphics.upscaler.ml()
+                        && matches!(Fsr3::current(false), Fsr3::Ready(_))
+                    {
+                        "FSR 3.1"
+                    } else {
                         graphics.upscaler.fsr1_fallback().label()
-                    )
-                } else {
-                    String::new()
-                };
-                note(ui, format!("FSR 3.1 unavailable: {reason}.{fallback}"));
-            }
-            Fsr3::Ready(version) if graphics.upscaler.fsr3() => {
-                note(
+                    };
+                    note(
+                        ui,
+                        format!(
+                            "{} unavailable. {reason}. Using {fallback}.",
+                            graphics.upscaler.label()
+                        ),
+                    );
+                }
+                Fsr3::Ready(version) => note(
                     ui,
                     format!("{version}. Replaces the anti-aliasing setting."),
-                );
+                ),
             }
-            Fsr3::Ready(_) => {}
         }
         if graphics.upscaler != Upscaler::Off {
             ui.add(egui::Slider::new(&mut graphics.fsr_sharpness, 0.0..=1.0).text("Sharpness"))
@@ -462,10 +510,12 @@ pub fn settings_ui(ui: &mut Ui, graphics: &mut Settings, gpu_timing: bool, outpu
         }
     });
     section(ui, "gfx_aa", "Anti-aliasing", false, |ui| {
-        if graphics.upscaler.fsr3() && matches!(Fsr3::current(), Fsr3::Ready(_)) {
+        if graphics.upscaler.fsr3()
+            && matches!(Fsr3::current(graphics.upscaler.ml()), Fsr3::Ready(_))
+        {
             note(
                 ui,
-                "FSR 3.1 is selected under Upscaling and replaces this setting.",
+                "Temporal FSR is selected under Upscaling and replaces this setting.",
             );
         }
         ui.horizontal_wrapped(|ui| {
