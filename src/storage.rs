@@ -39,14 +39,33 @@ pub fn load_with<'a>(
     path: &Path,
     library: impl FnOnce() -> Result<&'a Library>,
 ) -> Result<(Scene, Vec<Asset>)> {
-    let file = BufReader::new(File::open(path)?);
-    let mut document: SceneFile<Scene, Vec<Asset>> = serde_json::from_reader(file)?;
+    let mut document = read_document(path)?;
+    resolve_document(&mut document, library)?;
+    validate(&document.scene, &document.assets)?;
+    Ok((document.scene, document.assets))
+}
+
+fn read_document(path: &Path) -> Result<SceneFile<Scene, Vec<Asset>>> {
+    let document: SceneFile<Scene, Vec<Asset>> =
+        serde_json::from_reader(BufReader::new(File::open(path)?))?;
     if document.version != FORMAT_VERSION {
         return Err(invalid(format!(
             "Unsupported Framework 3D Engine scene version {} (expected {FORMAT_VERSION})",
             document.version
         )));
     }
+    Ok(document)
+}
+
+pub(crate) fn for_export(path: &Path) -> Result<(Scene, Vec<Asset>)> {
+    let doc = read_document(path)?;
+    Ok((doc.scene, doc.assets))
+}
+
+fn resolve_document<'a>(
+    document: &mut SceneFile<Scene, Vec<Asset>>,
+    library: impl FnOnce() -> Result<&'a Library>,
+) -> Result<()> {
     if document.scene.hdri.is_some() || document.assets.iter().any(|asset| asset.source.is_some()) {
         let library = library()?;
         resolve_library_assets(library, &mut document.assets)?;
@@ -61,8 +80,7 @@ pub fn load_with<'a>(
         }
     }
 
-    validate(&document.scene, &document.assets)?;
-    Ok((document.scene, document.assets))
+    Ok(())
 }
 
 /// Fill in the parts of library-sourced assets: models first, then material
@@ -119,6 +137,10 @@ fn saved_form(asset: &Asset) -> Cow<'_, Asset> {
 
 pub fn save(path: &Path, scene: &Scene, assets: &[Asset]) -> Result<()> {
     validate(scene, assets)?;
+    write_document(path, scene, assets)
+}
+
+pub(crate) fn write_document(path: &Path, scene: &Scene, assets: &[Asset]) -> Result<()> {
     let assets: Vec<Cow<'_, Asset>> = assets.iter().map(saved_form).collect();
     let directory = path
         .parent()

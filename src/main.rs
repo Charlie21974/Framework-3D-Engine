@@ -10,6 +10,7 @@ mod components;
 mod edit;
 mod editor;
 mod environment;
+pub mod export;
 mod geometry;
 mod gizmo;
 mod gpu_timer;
@@ -102,6 +103,7 @@ impl UiArgs {
 }
 
 struct FrameworkEngine {
+    game: bool,
     editor: Editor,
     geometry: Geometry,
     scene: Scene,
@@ -199,7 +201,12 @@ impl FrameworkEngine {
         let feed = vegetation::PhysicsFeed::default();
         let mut runtime = runtime_with_animation(&audio, &script_root, animation);
         runtime.register(Box::new(feed.clone()));
+        let game = launch.game.is_some();
+        if let Some(name) = &launch.game {
+            runtime.set_game_name(name);
+        }
         let mut app = Self {
+            game,
             feed,
             terrain_tool: TerrainTool::default(),
             terrain_sync: TerrainSync::default(),
@@ -216,7 +223,8 @@ impl FrameworkEngine {
                 &cc.egui_ctx,
                 editor::Options {
                     // Captures and benchmarks must not read or overwrite the user's layout.
-                    persist_layout: !launch.benchmark
+                    persist_layout: !game
+                        && !launch.benchmark
                         && launch.capture.is_none()
                         && ui_args.capture.is_none()
                         && ui_args.layout.is_none(),
@@ -241,8 +249,15 @@ impl FrameworkEngine {
             closing: false,
             graphics: launch.settings,
             resolution: Resolution::default(),
-            asset_pack: find_asset_pack(),
-            ai: ai::Live::start(&cc.egui_ctx, launch.capture.is_none() && !launch.benchmark),
+            asset_pack: if game {
+                Some("assets/woodland".into())
+            } else {
+                find_asset_pack()
+            },
+            ai: ai::Live::start(
+                &cc.egui_ctx,
+                !game && launch.capture.is_none() && !launch.benchmark,
+            ),
             loaded_hdri: None,
             capture: launch.capture,
             captured_frames: 0,
@@ -307,6 +322,10 @@ impl FrameworkEngine {
         // opt/threads: Play starts only after the launch scene is installed.
         if startup.play {
             self.play_command(PlayCommand::Play);
+            if self.game && !self.runtime.is_running() {
+                eprintln!("Failed to start game: {:?}", self.project.notice);
+                std::process::exit(1)
+            }
         }
     }
 
@@ -1275,15 +1294,9 @@ impl FrameworkEngine {
     }
 }
 
-impl eframe::App for FrameworkEngine {
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        let _update_timer = performance::begin_update();
-        // opt/threads: poll scene and library workers.
-        if self.loading_scene(ctx) {
-            return;
-        }
+impl FrameworkEngine {
+    fn editor_frame(&mut self, ctx: &egui::Context) -> editor::Viewport {
         self.poll_placement(ctx);
-        let now = Instant::now();
         if ctx.input(|i| {
             !i.pointer.primary_down() || i.pointer.button_released(PointerButton::Primary)
         }) {
@@ -1417,6 +1430,48 @@ impl eframe::App for FrameworkEngine {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.project.pending = Some(Action::Close);
         }
+        viewport
+    }
+}
+
+impl eframe::App for FrameworkEngine {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let _update_timer = performance::begin_update();
+        if self.loading_scene(ctx) {
+            return;
+        }
+        let now = Instant::now();
+        let viewport = if self.game {
+            if self.material_project != self.project.path {
+                self.renderer.set_material_project(self.script_root.get());
+                self.material_project.clone_from(&self.project.path);
+            }
+            let response = egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    let rect = ui.max_rect();
+                    ui.painter().image(
+                        self.viewport,
+                        rect,
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                        egui::Color32::WHITE,
+                    );
+                    ui.allocate_rect(rect, egui::Sense::hover())
+                })
+                .inner;
+            editor::Viewport {
+                response: Some(response),
+                focus: false,
+                reset: false,
+                action: None,
+                command: None,
+                play: None,
+                place_asset: None,
+                edit: None,
+            }
+        } else {
+            self.editor_frame(ctx)
+        };
         let rect = viewport
             .response
             .as_ref()
@@ -1433,7 +1488,7 @@ impl eframe::App for FrameworkEngine {
         };
         if let Some(size) = size {
             let aspect = size[0] as f32 / size[1] as f32;
-            if self.benchmark.is_none() && self.capture.is_none() && !modal_open {
+            if !self.game && self.benchmark.is_none() && self.capture.is_none() && !modal_open {
                 self.navigate(ctx, &viewport, aspect);
             }
             // opt/threads: terrain timing
@@ -1444,7 +1499,8 @@ impl eframe::App for FrameworkEngine {
             if ctx.will_discard() {
                 return;
             }
-            if std::env::var_os("FRAMEWORK_PHYSICS_DEBUG").is_some()
+            if !self.game
+                && std::env::var_os("FRAMEWORK_PHYSICS_DEBUG").is_some()
                 && let Some(response) = &viewport.response
             {
                 physics::paint_wireframes(
@@ -1581,6 +1637,10 @@ impl eframe::App for FrameworkEngine {
         } else {
             // The Viewport tab is hidden: gameplay still advances.
             self.tick(ctx, now);
+        }
+        if self.game {
+            ctx.request_repaint();
+            return;
         }
         if modal_open {
             self.confirm_pending(ctx, frame);
@@ -1774,10 +1834,27 @@ fn window_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
-    if let Some(code) = ai::cli::run(std::env::args().skip(1)) {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let detected = std::env::current_exe()
+        .map_err(Into::into)
+        .and_then(|exe| launch::detect_game(&exe, &args))
+        .unwrap_or_else(|e| {
+            eprintln!("Game launch failed: {e}");
+            std::process::exit(2)
+        });
+    if let Some((dir, _)) = &detected {
+        std::env::set_current_dir(dir).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(2)
+        });
+        // SAFETY: single-threaded startup, before eframe, audio or any workers.
+        unsafe {
+            std::env::set_var(library::LIBRARY_ENV, dir.join("assets/library"));
+        }
+        args.clear();
+    } else if let Some(code) = ai::cli::run(args.iter().cloned()) {
         std::process::exit(code);
     }
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
     let ui_args = UiArgs::extract(&mut args);
     let launch = ui_args.is_some().then(|| Launch::parse(args)).flatten();
     let (Some(mut launch), Some(ui_args)) = (launch, ui_args) else {
@@ -1794,11 +1871,28 @@ fn main() -> eframe::Result {
         }
         launch.size = [1600.0, 900.0];
     }
+    let mut title = "Framework 3D Engine".to_owned();
+    let mut fullscreen = false;
+    if let Some((dir, game)) = detected {
+        title = game.name;
+        fullscreen = game.fullscreen;
+        launch.game = Some(title.clone());
+        launch.scene = Some(dir.join(game.start_scene));
+        launch.play = true;
+        launch.size = game.window_size.map(|n| n as f32);
+        launch.settings = graphics::Settings::preset(game.graphics);
+    }
     let mut options = eframe::NativeOptions {
+        persist_window: launch.game.is_none(),
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(launch.size)
-            .with_min_inner_size([900.0, 600.0])
+            .with_fullscreen(fullscreen)
+            .with_min_inner_size(if launch.game.is_some() {
+                [1., 1.]
+            } else {
+                [900.0, 600.0]
+            })
             .with_resizable(!launch.benchmark)
             .with_icon(window_icon()),
         ..Default::default()
@@ -1824,7 +1918,7 @@ fn main() -> eframe::Result {
         options.wgpu_options.present_mode = wgpu::PresentMode::AutoNoVsync;
     }
     eframe::run_native(
-        "Framework 3D Engine",
+        &title,
         options,
         Box::new(move |cc| Ok(Box::new(FrameworkEngine::new(cc, launch, ui_args)?))),
     )

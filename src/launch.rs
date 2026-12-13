@@ -4,7 +4,7 @@ use glam::Vec3;
 
 use crate::graphics::{Quality, Settings};
 
-pub const USAGE: &str = "Usage: framework3d [--scene FILE.fw3d | --demo | --showcase | --stress] [--play] [--physics-demo] [--view EX,EY,EZ,TX,TY,TZ] [--capture OUT.png [--capture-size WxH] [--frames N]] [--benchmark] [--compact] [--scale 50..100] [--no-visibility] [--quality low|medium|high|ultra|cinematic] [--grass-tier 0..4 | --no-grass] [--grass-interactor X,Z,RADIUS]";
+pub const USAGE: &str = "Usage: framework3d --game DIR | framework3d [--scene FILE.fw3d | --demo | --showcase | --stress] [--play] [--physics-demo] [--view EX,EY,EZ,TX,TY,TZ] [--capture OUT.png [--capture-size WxH] [--frames N]] [--benchmark] [--compact] [--scale 50..100] [--no-visibility] [--quality low|medium|high|ultra|cinematic] [--grass-tier 0..4 | --no-grass] [--grass-interactor X,Z,RADIUS]";
 
 /// Renders the viewport offscreen at a fixed size, writes a PNG and exits.
 pub struct Capture {
@@ -14,7 +14,27 @@ pub struct Capture {
     pub frames: u32,
 }
 
+pub fn detect_game(
+    exe: &std::path::Path,
+    args: &[String],
+) -> crate::export::Result<Option<(PathBuf, crate::export::GameManifest)>> {
+    let beside = exe.parent().ok_or("Missing executable directory")?;
+    let dir = if beside.join("game.json").try_exists()? {
+        beside.to_owned()
+    } else if let Some(i) = args.iter().position(|a| a == "--game") {
+        PathBuf::from(args.get(i + 1).ok_or("Expected --game DIR")?)
+    } else {
+        return Ok(None);
+    };
+    let dir = dir.canonicalize()?;
+    let game: crate::export::GameManifest =
+        serde_json::from_slice(&std::fs::read(dir.join("game.json"))?)?;
+    game.validate()?;
+    Ok(Some((dir, game)))
+}
+
 pub struct Launch {
+    pub game: Option<String>,
     pub benchmark: bool,
     pub stress: bool,
     pub showcase: bool,
@@ -38,6 +58,7 @@ pub struct Launch {
 impl Launch {
     pub fn parse(args: impl IntoIterator<Item = String>) -> Option<Self> {
         let mut launch = Self {
+            game: None,
             benchmark: false,
             stress: false,
             showcase: false,

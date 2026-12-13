@@ -17,6 +17,7 @@ type Res<T> = Result<T, Box<EvalAltResult>>;
 
 /// Everything a script may touch during one system update.
 pub struct Host {
+    pub payload: std::collections::BTreeMap<String, Value>,
     pub scene: Scene,
     pub input: Input,
     pub dt: f32,
@@ -34,6 +35,7 @@ pub struct Host {
 impl Host {
     pub fn new(scene: Scene, input: Input, dt: f32, time: f64) -> Self {
         Self {
+            payload: Default::default(),
             scene,
             input,
             dt,
@@ -291,6 +293,39 @@ pub fn declare(engine: &mut Engine) {
 pub fn register(engine: &mut Engine, host: &SharedHost) {
     declare(engine);
 
+    for (name, load) in [("save_game", false), ("load_game", true)] {
+        let h = host.clone();
+        engine.register_fn(name, move |slot: &str| -> Res<()> {
+            with(&h, |h| {
+                crate::runtime::validate_slot(slot)?;
+                h.requests.push(if load {
+                    Request::LoadGame(slot.into())
+                } else {
+                    Request::SaveGame(slot.into())
+                });
+                Ok(())
+            })
+        });
+    }
+    let h = host.clone();
+    engine.register_fn("set_save_payload", move |map: Map| -> Res<()> {
+        with(&h, |h| {
+            h.payload = map
+                .iter()
+                .map(|(k, v)| Ok((k.to_string(), to_json(v)?)))
+                .collect::<Result<_, String>>()?;
+            Ok(())
+        })
+    });
+    let h = host.clone();
+    engine.register_fn("save_payload", move || -> Res<Map> {
+        with(&h, |h| {
+            Ok(h.payload
+                .iter()
+                .map(|(k, v)| (k.as_str().into(), to_dynamic(v)))
+                .collect())
+        })
+    });
     // Logging: print/debug and log/warn all go to the runtime log.
     for (name, prefix) in [("log", ""), ("warn", "warning: ")] {
         let h = host.clone();

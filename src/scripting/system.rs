@@ -18,7 +18,7 @@ use super::{
     read_source, resolve_inside,
 };
 use crate::{
-    runtime::{Frame, System},
+    runtime::{Field, Frame, System, Variables},
     scene::Scene,
 };
 
@@ -109,6 +109,7 @@ fn stamp(path: &PathBuf) -> Option<(SystemTime, u64)> {
 }
 
 pub struct ScriptSystem {
+    payload: RefCell<std::collections::BTreeMap<String, Value>>,
     engine: Engine,
     host: SharedHost,
     root: ScriptRoot,
@@ -141,6 +142,7 @@ impl ScriptSystem {
         deadline.install(&mut engine);
         api::register(&mut engine, &host);
         Self {
+            payload: Default::default(),
             engine,
             host,
             root,
@@ -160,11 +162,14 @@ impl ScriptSystem {
     /// Move the frame's scene into the host so script functions can reach it.
     fn enter(&self, frame: &mut Frame<'_>) {
         let scene = std::mem::replace(frame.scene, Scene::empty());
-        *self.host.borrow_mut() = Some(Host::new(scene, frame.input.clone(), frame.dt, frame.time));
+        let mut host = Host::new(scene, frame.input.clone(), frame.dt, frame.time);
+        host.payload = self.payload.take();
+        *self.host.borrow_mut() = Some(host);
     }
 
     fn leave(&self, frame: &mut Frame<'_>) {
         if let Some(host) = self.host.borrow_mut().take() {
+            self.payload.replace(host.payload);
             *frame.scene = host.scene;
             frame.events.extend(host.events);
             frame.requests.extend(host.requests);
@@ -474,6 +479,7 @@ impl System for ScriptSystem {
     }
 
     fn start(&mut self, frame: &mut Frame<'_>) -> Result<(), String> {
+        self.payload.get_mut().clear();
         self.instances.clear();
         self.invalid.clear();
         self.cache.clear();
@@ -511,6 +517,32 @@ impl System for ScriptSystem {
         self.leave(frame);
     }
 
+    fn save_variables(&self) -> Result<Option<Variables>, String> {
+        Ok(Some(Variables {
+            payload: self.payload.borrow().clone(),
+            scripts: self
+                .instances
+                .iter()
+                .map(|i| Ok((i.entity, encode(&i.state)?)))
+                .collect::<Result<_, String>>()?,
+        }))
+    }
+    fn load_variables(&mut self, state: &Variables) -> Result<(), String> {
+        if self.instances.len() != state.scripts.len()
+            || self
+                .instances
+                .iter()
+                .any(|i| !state.scripts.contains_key(&i.entity))
+        {
+            return Err("Saved scripts do not match".into());
+        }
+        for i in &mut self.instances {
+            i.state = decode(&state.scripts[&i.entity]);
+        }
+        self.payload.replace(state.payload.clone());
+        self.seen = 0;
+        Ok(())
+    }
     fn stop(&mut self) {
         // The scene is about to be restored, so stop() sees an empty one; its log output is
         // shown when Play next starts.
@@ -527,5 +559,45 @@ impl System for ScriptSystem {
             );
         }
         self.cache.clear();
+    }
+}
+
+fn encode(v: &Dynamic) -> Result<Field, String> {
+    if let Some(vec) = v.clone().try_cast::<glam::Vec3>() {
+        return Ok(Field::Vector(vec));
+    }
+    if let Ok(ch) = v.as_char() {
+        return Ok(Field::Character(ch));
+    }
+    if let Some(map) = v.clone().try_cast::<Map>() {
+        return Ok(Field::Map(
+            map.iter()
+                .map(|(k, v)| Ok((k.to_string(), encode(v)?)))
+                .collect::<Result<_, String>>()?,
+        ));
+    }
+    if v.is_array() {
+        return Ok(Field::Array(
+            v.clone()
+                .into_array()
+                .unwrap_or_default()
+                .iter()
+                .map(encode)
+                .collect::<Result<_, _>>()?,
+        ));
+    }
+    api::to_json(v).map(Field::Scalar)
+}
+fn decode(field: &Field) -> Dynamic {
+    match field {
+        Field::Scalar(v) => api::to_dynamic(v),
+        Field::Vector(v) => Dynamic::from(*v),
+        Field::Character(c) => (*c).into(),
+        Field::Array(a) => Dynamic::from_array(a.iter().map(decode).collect()),
+        Field::Map(m) => Dynamic::from_map(
+            m.iter()
+                .map(|(k, v)| (k.as_str().into(), decode(v)))
+                .collect(),
+        ),
     }
 }
