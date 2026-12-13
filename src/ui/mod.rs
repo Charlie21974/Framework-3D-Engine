@@ -8,6 +8,7 @@ pub mod console;
 pub mod content;
 pub mod history;
 pub mod icons;
+pub mod inspect;
 pub mod outliner;
 pub mod profiler;
 pub mod settings;
