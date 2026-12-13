@@ -966,7 +966,10 @@ mod tests {
             scene
                 .entity_mut(id)
                 .unwrap()
-                .set_component(ANIMATOR, &json!({"model": DEFAULT_MODEL, "clip":"Dance","speed":speed}))
+                .set_component(
+                    ANIMATOR,
+                    &json!({"model": DEFAULT_MODEL, "clip":"Dance","speed":speed}),
+                )
                 .unwrap();
         }
         let run = |force_serial| {
