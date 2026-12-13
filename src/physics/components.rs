@@ -390,7 +390,8 @@ pub struct Character {
     pub slope_limit: f32,
     /// Tallest step climbed without jumping, in metres.
     pub step_height: f32,
-    /// Capsule height including caps, in metres. The entity's position is the capsule center.
+    /// Capsule height including caps, in metres. Feet align with the model's bottom.
+    /// Without mesh geometry the entity position is the capsule centre.
     pub height: f32,
     pub radius: f32,
     pub camera: CameraMode,

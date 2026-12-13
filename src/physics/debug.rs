@@ -61,6 +61,8 @@ pub fn debug_lines(scene: &Scene, geometry: &Geometry) -> Vec<Line> {
     for entity in &scene.entities {
         if let Some(Ok(character)) = entity.component::<data::Character>(data::CHARACTER) {
             let (_, _, position) = world_parts(scene, entity.id);
+            let anchor =
+                super::character::mesh_anchor(scene, geometry, entity.id, character.height);
             let shape = data::Collider {
                 shape: Shape::Capsule,
                 radius: character.radius,
@@ -71,7 +73,7 @@ pub fn debug_lines(scene: &Scene, geometry: &Geometry) -> Vec<Line> {
                 &mut lines,
                 &shape,
                 Vec3::ONE,
-                position,
+                position + Vec3::Y * anchor,
                 Quat::IDENTITY,
                 CHARACTER,
             );
