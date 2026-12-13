@@ -16,6 +16,7 @@ fn registry_workflow() {
         ))
     };
     let mut ctx = session.context();
+    ctx.runtime.set_test_save_dir(root.join("saves"));
     let mut visited = BTreeSet::new();
     macro_rules! call {
         ($name:literal,$args:tt) => {{
@@ -72,6 +73,12 @@ fn registry_workflow() {
     let before = ctx.scene.clone();
     assert_eq!(call!("play_start",{"seconds":0.5})["state"], "playing");
     assert!(!same_scene(&before, ctx.scene));
+    assert_eq!(call!("save_game",{"slot":"rig"})["saved"], "rig");
+    let checkpoint = ctx.scene.clone();
+    call!("play_start",{"seconds":0.2});
+    assert!(!same_scene(&checkpoint, ctx.scene));
+    assert_eq!(call!("load_game",{"slot":"rig"})["loaded"], "rig");
+    assert!(same_scene(&checkpoint, ctx.scene));
     reject!("history_undo", {});
     reject!("entity_create",{"name":"blocked"});
     assert_eq!(call!("play_stop", {})["stopped"], true);
@@ -179,6 +186,87 @@ fn registry_workflow() {
     assert_eq!(test["success"], true, "{test}");
     assert_eq!(visited, registry().iter().map(|tool| tool.name).collect());
     assert_eq!(visited.len(), registry().len());
+}
+
+#[test]
+fn game_slots_require_play_and_a_valid_string() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::open(dir.path(), None).unwrap();
+    let mut ctx = session.context();
+    ctx.runtime.set_test_save_dir(dir.path().join("saves"));
+    for name in ["save_game", "load_game"] {
+        assert!(dispatch(&mut ctx, name, json!({"slot":"outside"}), Source::Test).is_err());
+    }
+    dispatch(&mut ctx, "play_start", json!({}), Source::Test).unwrap();
+    for name in ["save_game", "load_game"] {
+        for bad in [json!({}), json!({"slot":7}), json!({"slot":"../outside"})] {
+            assert!(dispatch(&mut ctx, name, bad, Source::Test).is_err());
+        }
+    }
+    assert!(
+        dispatch(
+            &mut ctx,
+            "load_game",
+            json!({"slot":"missing"}),
+            Source::Test
+        )
+        .is_err()
+    );
+    assert!(!dir.path().join("outside.json").exists());
+    dispatch(&mut ctx, "save_game", json!({"slot":"valid"}), Source::Test).unwrap();
+    assert!(dir.path().join("saves/valid.json").is_file());
+}
+
+#[test]
+fn game_load_matches_entity_ids_and_rejects_bad_snapshot_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::open(dir.path(), None).unwrap();
+    let mut ctx = session.context();
+    ctx.runtime.set_test_save_dir(dir.path().into());
+    let mut scene = crate::scene::Scene::empty();
+    for id in [1, 2] {
+        let mut e = crate::scene::Entity {
+            id,
+            ..Default::default()
+        };
+        e.components.insert("rigidbody".into(), json!({"mass":1.0}));
+        e.components.insert(
+            "script".into(),
+            json!({"source":"fn start(){this.score=5;}"}),
+        );
+        scene.entities.push(e);
+    }
+    *ctx.scene = scene;
+    dispatch(&mut ctx, "play_start", json!({}), Source::Test).unwrap();
+    dispatch(
+        &mut ctx,
+        "save_game",
+        json!({"slot":"original"}),
+        Source::Test,
+    )
+    .unwrap();
+    dispatch(&mut ctx, "play_stop", json!({}), Source::Test).unwrap();
+    ctx.scene.entities[0].id = 3;
+    for e in &mut ctx.scene.entities {
+        e.transform.position.x = 10.;
+    }
+    dispatch(&mut ctx, "play_start", json!({}), Source::Test).unwrap();
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("original.json")).unwrap()).unwrap();
+    saved["physics"]["version"] = json!(99);
+    fs::write(dir.path().join("bad.json"), saved.to_string()).unwrap();
+    assert!(dispatch(&mut ctx, "load_game", json!({"slot":"bad"}), Source::Test).is_err());
+    assert_eq!(ctx.scene.entity(2).unwrap().transform.position.x, 10.);
+    dispatch(
+        &mut ctx,
+        "load_game",
+        json!({"slot":"original"}),
+        Source::Test,
+    )
+    .unwrap();
+    assert_eq!(ctx.scene.entity(2).unwrap().transform.position.x, 0.);
+    assert_eq!(ctx.scene.entity(3).unwrap().transform.position.x, 10.);
+    assert!(ctx.scene.entity(1).is_none());
 }
 
 #[test]

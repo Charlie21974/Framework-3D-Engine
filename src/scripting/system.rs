@@ -528,16 +528,10 @@ impl System for ScriptSystem {
         }))
     }
     fn load_variables(&mut self, state: &Variables) -> Result<(), String> {
-        if self.instances.len() != state.scripts.len()
-            || self
-                .instances
-                .iter()
-                .any(|i| !state.scripts.contains_key(&i.entity))
-        {
-            return Err("Saved scripts do not match".into());
-        }
         for i in &mut self.instances {
-            i.state = decode(&state.scripts[&i.entity]);
+            if let Some(saved) = state.scripts.get(&i.entity) {
+                i.state = decode(saved);
+            }
         }
         self.payload.replace(state.payload.clone());
         self.seen = 0;

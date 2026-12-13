@@ -30,6 +30,8 @@ Every tool is available through the CLI (`framework3d tool <name>`), the MCP ser
 | [`history_redo`](#history_redo) | history | action | no |
 | [`history_list`](#history_list) | history | read | no |
 | [`play_start`](#play_start) | play | action | no |
+| [`save_game`](#save_game) | play | action | no |
+| [`load_game`](#load_game) | play | action | no |
 | [`play_stop`](#play_stop) | play | action | no |
 | [`assets_list`](#assets_list) | assets | read | no |
 | [`docs_search`](#docs_search) | docs | read | no |
@@ -1366,6 +1368,66 @@ Start play mode: gameplay systems run on a copy of the scene and Stop restores i
     }
   },
   "required": [],
+  "type": "object"
+}
+```
+
+</details>
+
+## save_game
+
+Save the current Play state to a named slot, replacing any previous save in that slot. Works in a live or headless Play session.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `slot` | string | yes | Slot name without extension, up to 64 UTF-8 bytes. Use letters, numbers, underscores and hyphens. |
+
+<details><summary>Input schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "slot": {
+      "description": "Slot name without extension, up to 64 UTF-8 bytes. Use letters, numbers, underscores and hyphens.",
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "slot"
+  ],
+  "type": "object"
+}
+```
+
+</details>
+
+## load_game
+
+Restore a slot into the current Play session. The saved scene name must match. Stop still restores the original editor scene.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `slot` | string | yes | Slot name without extension, up to 64 UTF-8 bytes. Use letters, numbers, underscores and hyphens. |
+
+<details><summary>Input schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "slot": {
+      "description": "Slot name without extension, up to 64 UTF-8 bytes. Use letters, numbers, underscores and hyphens.",
+      "maxLength": 64,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "slot"
+  ],
   "type": "object"
 }
 ```

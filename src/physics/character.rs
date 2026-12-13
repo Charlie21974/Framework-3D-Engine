@@ -54,7 +54,7 @@ const BUFFER: f32 = 0.12;
 const GROUND_SNAP: f32 = 0.17;
 const OFFSET: f32 = 0.02;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Follow {
     pivot: Vec3,
     velocity: Vec3,
@@ -99,7 +99,60 @@ pub struct CharacterState {
     turn: f32,
 }
 
+/// Persistent movement and camera state. Handles, controller tuning and the
+/// mesh anchor belong to the newly built scene. Input is sampled next frame.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct CharacterSnapshot {
+    position: Vec3,
+    yaw: f32,
+    pitch: f32,
+    facing: f32,
+    velocity: Vec3,
+    vertical: f32,
+    push: Vec3,
+    grounded: bool,
+    grace: f32,
+    buffer: f32,
+    placement_pending: bool,
+    follow: Option<Follow>,
+    camera_distance: f32,
+}
+
 impl CharacterState {
+    pub(super) fn snapshot(&self) -> CharacterSnapshot {
+        CharacterSnapshot {
+            position: self.position,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            facing: self.facing,
+            velocity: self.velocity,
+            vertical: self.vertical,
+            push: self.push,
+            grounded: self.grounded,
+            grace: self.grace,
+            buffer: self.buffer,
+            placement_pending: self.placement_pending,
+            follow: self.follow,
+            camera_distance: self.data.camera_distance,
+        }
+    }
+
+    pub(super) fn restore(&mut self, s: &CharacterSnapshot) {
+        self.position = s.position;
+        self.yaw = s.yaw;
+        self.pitch = s.pitch;
+        self.facing = s.facing;
+        self.velocity = s.velocity;
+        self.vertical = s.vertical;
+        self.push = s.push;
+        self.grounded = s.grounded;
+        self.grace = s.grace;
+        self.buffer = s.buffer;
+        self.placement_pending = s.placement_pending;
+        self.follow = s.follow;
+        self.data.camera_distance = s.camera_distance;
+    }
+
     pub fn new(entity: u32, data: Character, position: Vec3, rotation: Quat, anchor: f32) -> Self {
         let forward = rotation * Vec3::NEG_Z;
         let yaw = if forward.x.abs() + forward.z.abs() > 1e-4 {
