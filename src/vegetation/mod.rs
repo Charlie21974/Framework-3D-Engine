@@ -341,6 +341,51 @@ impl Vegetation {
         Ok(())
     }
 
+    /// Expected instances per square metre before view-dependent thinning.
+    /// Match the GPU's bilinear sampling of quantized mask texels without baking the field.
+    pub fn density_at(&self, terrain: &Terrain, x: f32, z: f32, kind: ScatterKind) -> f32 {
+        let field = &terrain.field;
+        let local = Vec2::new(x, z) - field.origin;
+        if local.min_element() < 0.0 || local.cmpgt(field.size).any() {
+            return 0.0;
+        }
+        let width = field.resolution[0];
+        self.scatter
+            .iter()
+            .take(MAX_SCATTER)
+            .filter(|layer| layer.kind == kind && layer.placement.density > 0.0)
+            .map(|layer| {
+                // Remap the two referenced channels to a stack buffer for the fixed-step path.
+                let mut placement = layer.placement;
+                let channels = [placement.include, placement.exclude];
+                placement.include = placement.include.map(|_| 0);
+                placement.exclude = placement.exclude.map(|_| 1);
+                placement.density
+                    * field.interpolate(x, z, |i| {
+                        let (col, row) = (i as u32 % width, i as u32 / width);
+                        let slope = field
+                            .sample_normal(col, row)
+                            .y
+                            .clamp(-1.0, 1.0)
+                            .acos()
+                            .to_degrees();
+                        let paint = channels.map(|channel| {
+                            channel
+                                .and_then(|id| terrain.paint.get(id))
+                                .map_or(0.0, |channel| f32::from(channel.weights[i]) / 255.0)
+                        });
+                        let mask = placement.mask(
+                            field.heights[i],
+                            slope,
+                            &paint,
+                            field.position(col, row),
+                        );
+                        (mask * 255.0).round() / 255.0
+                    })
+            })
+            .sum()
+    }
+
     /// Per-sample masks: grass in red, scatter layers in green, blue and alpha.
     pub fn masks(&self, terrain: &Terrain) -> Vec<[u8; 4]> {
         let field = &terrain.field;
@@ -951,6 +996,30 @@ mod tests {
         let mut scene = Scene::empty();
         scene.terrain = Some(std::sync::Arc::new(terrain));
         scene
+    }
+
+    #[test]
+    fn density_interpolates_baked_masks_and_sums_only_matching_layers() {
+        let mut scene = terrain_scene(&[ScatterKind::Fern, ScatterKind::Bush, ScatterKind::Bush]);
+        let terrain = std::sync::Arc::make_mut(scene.terrain.as_mut().unwrap());
+        let path = terrain.add_paint("Path", |p| if p.x == 0.0 { 1.0 } else { 0.0 });
+        for layer in &mut terrain.vegetation.scatter[1..] {
+            layer.placement = Placement {
+                density: 0.03,
+                exclude: Some(path),
+                ..Default::default()
+            };
+        }
+        let vegetation = &terrain.vegetation;
+        let query = |x| vegetation.density_at(terrain, x, 0.0, ScatterKind::Bush);
+        assert_eq!(query(0.0), 0.0);
+        assert!((query(0.125) - 0.03).abs() < 1e-6);
+        assert!((query(16.0) - 0.06).abs() < 1e-6);
+        assert_eq!(query(16.01), 0.0);
+        assert_eq!(
+            vegetation.density_at(terrain, 1.0, 0.0, ScatterKind::Flower),
+            0.0
+        );
     }
 
     fn run_panel(context: &egui::Context, scene: &mut Scene) -> bool {
