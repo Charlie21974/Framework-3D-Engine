@@ -26,6 +26,7 @@ egui_dock = { version = "0.18", features = ["serde"] }
 intel_tex_2 = "0.5.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+libloading = "0.8"
 ash = "0.38"
 wgpu = { version = "27.0.1", default-features = false, features = ["dx12", "vulkan"] }
 

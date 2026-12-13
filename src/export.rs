@@ -530,6 +530,16 @@ fn package(req: &ExportRequest, progress: &dyn Fn(ExportProgress)) -> Result<Exp
         format!("{}.exe", game.name).into(),
         std::env::current_exe()?,
     );
+    // FSR 3.1 loads the FidelityFX library from beside the executable; MIT requires its notice.
+    if let Some(library) = crate::render::fsr3::library_path() {
+        walk.files
+            .insert(crate::render::fsr3::LIBRARY.into(), library);
+        let licence = PathBuf::from("licenses/FidelityFX-SDK.txt");
+        let out = stage.path().join(&licence);
+        fs::create_dir_all(out.parent().unwrap())?;
+        fs::write(&out, include_str!("../licenses/FidelityFX-SDK.txt"))?;
+        sizes.insert(licence, out.metadata()?.len());
+    }
     let total = walk.files.len();
     for (i, (path, src)) in walk.files.into_iter().enumerate() {
         let out = stage.path().join(&path);

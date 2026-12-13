@@ -18,20 +18,30 @@ Sun shadows split the view into cascades. PCF filters the depth comparisons over
 
 ## Upscaling
 
-Choose **Graphics → Upscaling**. Off is the default and keeps the existing render scale and AA path. [AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) works with the selected AA method. For Native AA, select TAA to accumulate native samples at 100% scale. FSR 1 itself is spatial.
+Choose **Graphics → Upscaling**. Off is the default and keeps the existing render scale and AA path. The menu lists two families:
+
+- **FSR 3.1** (AMD FidelityFX Super Resolution 3.1) is a temporal upscaler that replaces TAA while selected. The scene renders jittered at the render size, and FSR 3.1 combines this frame's color, depth, motion vectors and exposure with its own history to produce an anti-aliased image at the output size. Native AA runs it at 100% scale as anti-aliasing only.
+- **FSR 1** ([FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR)) is spatial and works with the selected AA method. For FSR 1 Native AA, select TAA to accumulate native samples at 100% scale.
 
 | Mode | Per-axis divisor | Render pixels at 1920×1080 and 100% scale |
 | --- | ---: | ---: |
-| FSR 1 Native AA | 1.0 | 1920×1080 |
-| FSR 1 Quality | 1.5 | 1280×720 |
-| FSR 1 Balanced | 1.7 | 1129×635 |
-| FSR 1 Performance | 2.0 | 960×540 |
+| FSR 3.1 or FSR 1 Native AA | 1.0 | 1920×1080 |
+| FSR 3.1 or FSR 1 Quality | 1.5 | 1280×720 |
+| FSR 3.1 or FSR 1 Balanced | 1.7 | 1129×635 |
+| FSR 3.1 or FSR 1 Performance | 2.0 | 960×540 |
+| FSR 3.1 Ultra Performance | 3.0 | 640×360 |
 
 Manual or adaptive resolution first scales the viewport, rounding to whole pixels. FSR divides these dimensions again, rounding to the nearest pixel with a minimum of one. For example, 75% scale with Quality renders at half the viewport width and height. Leave scale at 100% and adaptive resolution off for the ratios above. Texture samplers have no LOD bias hook, so mip selection stays unchanged.
 
-Depth, AO, contact shadows, motion vectors, jitter and TAA history use render dimensions. **FSR EASU** reconstructs the native grid after TAA when the sizes differ. **FSR RCAS** then sharpens it. These are separate GPU timing labels. Sharpness ranges from 0 (no sharpening) to 1 (maximum), with a default of 0.5. Both filters use a reversible perceptual curve around linear HDR colors. Exposure, bloom, tone mapping, optional FXAA, viewport captures and the editor overlay use output dimensions. The overlay appears only in window captures.
+Depth, AO, contact shadows, motion vectors, jitter and TAA history use render dimensions. With FSR 1, **FSR EASU** reconstructs the native grid after TAA when the sizes differ, and **FSR RCAS** then sharpens it. These are separate GPU timing labels. With FSR 3.1, the **FSR 3.1** timing label covers the whole upscale, and its jitter sequence lengthens with the ratio (8 × ratio² positions, for example 18 for Quality). Sharpness ranges from 0 (no sharpening) to 1 (maximum), with a default of 0.5, and drives the RCAS pass of either family. Exposure, bloom, tone mapping, optional FXAA, viewport captures and the editor overlay use output dimensions. The overlay appears only in window captures.
 
-For `--capture`, set `FRAMEWORK_UPSCALER` to `Off`, `FsrNativeAa`, `FsrQuality`, `FsrBalanced` or `FsrPerformance` before launch. The live `graphics_set` tool uses the same names for `upscaler` and accepts `fsr_sharpness`. The motion-vector debug view bypasses FSR to show one velocity sample per render pixel.
+### FSR 3.1 requirements
+
+FSR 3.1 runs on the Vulkan device on Windows and loads AMD's signed `amd_fidelityfx_vk.dll` (FidelityFX SDK 1.1.4) at startup, from beside the executable or, in development builds, from `third_party/ffx/`. If the library is missing, the device is not Vulkan, the device lacks a capability FSR 3.1 needs, or its context cannot be created, the FSR 3.1 buttons are disabled with the reason on hover and a note below them. A saved FSR 3.1 choice then runs as the FSR 1 mode with the same ratio (Performance for Ultra Performance). The log line `FSR 3.1 available (FSR 3.1.x)` or `FSR 3.1 unavailable: …` reports the result. Set `FRAMEWORK_FSR3_DEBUG=1` to enable the library's parameter checks, which print to the log.
+
+FSR 3.1 reads the auto or manual exposure of the previous frame. It has no reactive or transparency mask yet, so particles and alpha-blended surfaces can ghost slightly. The library is MIT licensed; see `licenses/FidelityFX-SDK.txt`. Exported games include the library and the licence.
+
+For `--capture` and `--benchmark`, set `FRAMEWORK_UPSCALER` to `Off`, `FsrNativeAa`, `FsrQuality`, `FsrBalanced`, `FsrPerformance`, `Fsr3NativeAa`, `Fsr3Quality`, `Fsr3Balanced`, `Fsr3Performance` or `Fsr3UltraPerformance` before launch. The live `graphics_set` tool uses the same names for `upscaler` and accepts `fsr_sharpness`. The motion-vector debug view bypasses upscaling to show one velocity sample per render pixel.
 
 ## Display processing
 

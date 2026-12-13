@@ -9,16 +9,49 @@ pub enum Upscaler {
     FsrQuality,
     FsrBalanced,
     FsrPerformance,
+    Fsr3NativeAa,
+    Fsr3Quality,
+    Fsr3Balanced,
+    Fsr3Performance,
+    Fsr3UltraPerformance,
 }
 
 impl Upscaler {
-    const MODES: [(Self, &'static str); 5] = [
+    const MODES: [(Self, &'static str); 10] = [
         (Self::Off, "Off"),
         (Self::FsrNativeAa, "FSR 1 Native AA"),
         (Self::FsrQuality, "FSR 1 Quality"),
         (Self::FsrBalanced, "FSR 1 Balanced"),
         (Self::FsrPerformance, "FSR 1 Performance"),
+        (Self::Fsr3NativeAa, "FSR 3.1 Native AA"),
+        (Self::Fsr3Quality, "FSR 3.1 Quality"),
+        (Self::Fsr3Balanced, "FSR 3.1 Balanced"),
+        (Self::Fsr3Performance, "FSR 3.1 Performance"),
+        (Self::Fsr3UltraPerformance, "FSR 3.1 Ultra Performance"),
     ];
+
+    /// FSR 3.1 modes, which replace TAA with temporal upscaling.
+    pub fn fsr3(self) -> bool {
+        matches!(
+            self,
+            Self::Fsr3NativeAa
+                | Self::Fsr3Quality
+                | Self::Fsr3Balanced
+                | Self::Fsr3Performance
+                | Self::Fsr3UltraPerformance
+        )
+    }
+
+    /// The FSR 1 mode with the same ratio, used when FSR 3.1 is unavailable.
+    pub fn fsr1_fallback(self) -> Self {
+        match self {
+            Self::Fsr3NativeAa => Self::FsrNativeAa,
+            Self::Fsr3Quality => Self::FsrQuality,
+            Self::Fsr3Balanced => Self::FsrBalanced,
+            Self::Fsr3Performance | Self::Fsr3UltraPerformance => Self::FsrPerformance,
+            other => other,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         Self::MODES
@@ -29,10 +62,11 @@ impl Upscaler {
 
     pub fn ratio(self) -> f64 {
         match self {
-            Self::Off | Self::FsrNativeAa => 1.0,
-            Self::FsrQuality => 1.5,
-            Self::FsrBalanced => 1.7,
-            Self::FsrPerformance => 2.0,
+            Self::Off | Self::FsrNativeAa | Self::Fsr3NativeAa => 1.0,
+            Self::FsrQuality | Self::Fsr3Quality => 1.5,
+            Self::FsrBalanced | Self::Fsr3Balanced => 1.7,
+            Self::FsrPerformance | Self::Fsr3Performance => 2.0,
+            Self::Fsr3UltraPerformance => 3.0,
         }
     }
 
@@ -286,8 +320,69 @@ impl Upscaler {
             Self::FsrQuality => "Renders at 1/1.5 per axis (about 44% of the pixels)",
             Self::FsrBalanced => "Renders at 1/1.7 per axis (about 35% of the pixels)",
             Self::FsrPerformance => "Renders at 1/2 per axis (25% of the pixels): fastest, softest",
+            Self::Fsr3NativeAa => {
+                "FSR 3.1 temporal anti-aliasing at 100% scale, in place of TAA. No resolution saving"
+            }
+            Self::Fsr3Quality => {
+                "FSR 3.1 renders at 1/1.5 per axis (about 44% of the pixels) and reconstructs \
+                 detail over time, in place of TAA"
+            }
+            Self::Fsr3Balanced => {
+                "FSR 3.1 renders at 1/1.7 per axis (about 35% of the pixels), in place of TAA"
+            }
+            Self::Fsr3Performance => {
+                "FSR 3.1 renders at 1/2 per axis (25% of the pixels), in place of TAA"
+            }
+            Self::Fsr3UltraPerformance => {
+                "FSR 3.1 renders at 1/3 per axis (about 11% of the pixels), in place of TAA. \
+                 Meant for very high output resolutions"
+            }
         }
     }
+}
+
+/// FSR 3.1 availability as the settings menu shows it.
+enum Fsr3 {
+    Ready(String),
+    Unavailable(String),
+}
+
+impl Fsr3 {
+    fn current() -> Self {
+        use crate::render::fsr3::Status;
+        match crate::render::fsr3::status() {
+            Status::Ready(version) => Self::Ready(version),
+            Status::Unavailable(reason) => Self::Unavailable(reason),
+            Status::Unchecked => Self::Unavailable("The renderer has not started yet".into()),
+        }
+    }
+}
+
+/// Upscaler buttons for one family. FSR 3.1 buttons are disabled, with the reason on hover,
+/// when it cannot run.
+fn upscaler_row(ui: &mut Ui, graphics: &mut Settings, modes: &[(Upscaler, &str)], fsr3: &Fsr3) {
+    ui.horizontal_wrapped(|ui| {
+        for &(mode, label) in modes {
+            let reason = match fsr3 {
+                Fsr3::Unavailable(reason) if mode.fsr3() => Some(reason.as_str()),
+                _ => None,
+            };
+            let selected = graphics.upscaler == mode;
+            let response =
+                ui.add_enabled(reason.is_none(), egui::Button::selectable(selected, label));
+            if response.clicked() && !selected {
+                graphics.upscaler = mode;
+            }
+            match reason {
+                Some(reason) => {
+                    response.on_disabled_hover_text(format!("Unavailable: {reason}"));
+                }
+                None => {
+                    response.on_hover_text(mode.tooltip());
+                }
+            }
+        }
+    });
 }
 
 fn section(ui: &mut Ui, id: &str, title: &str, open: bool, body: impl FnOnce(&mut Ui)) {
@@ -329,12 +424,30 @@ pub fn settings_ui(ui: &mut Ui, graphics: &mut Settings, gpu_timing: bool, outpu
         }
     });
     section(ui, "gfx_upscaling", "Upscaling", true, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (mode, label) in Upscaler::MODES {
-                ui.selectable_value(&mut graphics.upscaler, mode, label)
-                    .on_hover_text(mode.tooltip());
+        let fsr3 = Fsr3::current();
+        let (fsr1, fsr3_modes) = Upscaler::MODES.split_at(5);
+        upscaler_row(ui, graphics, fsr1, &fsr3);
+        upscaler_row(ui, graphics, fsr3_modes, &fsr3);
+        match &fsr3 {
+            Fsr3::Unavailable(reason) => {
+                let fallback = if graphics.upscaler.fsr3() {
+                    format!(
+                        " Running {} instead.",
+                        graphics.upscaler.fsr1_fallback().label()
+                    )
+                } else {
+                    String::new()
+                };
+                note(ui, format!("FSR 3.1 unavailable: {reason}.{fallback}"));
             }
-        });
+            Fsr3::Ready(version) if graphics.upscaler.fsr3() => {
+                note(
+                    ui,
+                    format!("{version}. Replaces the anti-aliasing setting."),
+                );
+            }
+            Fsr3::Ready(_) => {}
+        }
         if graphics.upscaler != Upscaler::Off {
             ui.add(egui::Slider::new(&mut graphics.fsr_sharpness, 0.0..=1.0).text("Sharpness"))
                 .on_hover_text(
@@ -349,6 +462,12 @@ pub fn settings_ui(ui: &mut Ui, graphics: &mut Settings, gpu_timing: bool, outpu
         }
     });
     section(ui, "gfx_aa", "Anti-aliasing", false, |ui| {
+        if graphics.upscaler.fsr3() && matches!(Fsr3::current(), Fsr3::Ready(_)) {
+            note(
+                ui,
+                "FSR 3.1 is selected under Upscaling and replaces this setting.",
+            );
+        }
         ui.horizontal_wrapped(|ui| {
             for aa in [
                 AntiAliasing::Off,

@@ -9,6 +9,7 @@ use glam::{Mat3, Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 mod cull;
+pub(crate) mod fsr3;
 mod graph;
 mod skinned;
 mod taa;
@@ -674,6 +675,7 @@ impl Renderer {
         let multisample = msaa.then(|| pipelines(4));
         let post = PostProcess::new(device);
         let temporal = taa::Temporal::new(device);
+        let reconstruction = upscale::Reconstruction::new(device);
 
         let default_maps = SurfaceMaps::default();
         let defaults = surfaces.material(device, &state.queue, &default_maps);
@@ -734,7 +736,7 @@ impl Renderer {
             screen_space,
             post,
             temporal,
-            reconstruction: Default::default(),
+            reconstruction,
             capture_mode: upscale::Reconstruction::capture_mode(),
             meshes,
             mesh_indices,
@@ -941,6 +943,19 @@ impl Renderer {
             // The debug shader loads velocity at display pixel coordinates.
             view.settings.upscaler = Upscaler::Off;
         }
+        // FSR 3.1 replaces TAA and needs its context before sizes are chosen. Without it, the
+        // FSR 1 mode with the same ratio runs instead.
+        let max_side = self.state.device.limits().max_texture_dimension_2d;
+        let fsr3 = self.reconstruction.fsr3_ready(
+            &self.state.device,
+            view.settings.upscaler,
+            view.native_size.map(|side| side.clamp(1, max_side)),
+        );
+        if fsr3 {
+            view.settings.aa = crate::graphics::AntiAliasing::Taa;
+        } else {
+            view.settings.upscaler = view.settings.upscaler.fsr1_fallback();
+        }
         self.surfaces
             .poll(&self.state.device, &self.state.queue, |old, new| {
                 for mesh in &mut self.meshes {
@@ -970,6 +985,11 @@ impl Renderer {
         view.size = settings.upscaler.render_size(view.size);
         let resized = self.resize(view.size, output, sample_count);
         let size = self.targets.as_ref().expect("viewport targets").size;
+        self.temporal.fsr3_phases = self
+            .targets
+            .as_ref()
+            .filter(|_| fsr3)
+            .map(|targets| fsr3::jitter_phases(size[0], targets.output[0]));
 
         let camera = CameraFrustum::from_view_projection(view.view_projection);
         let camera_view = camera.map_or(Mat4::IDENTITY, |camera| {
@@ -1084,6 +1104,7 @@ impl Renderer {
                 hdr,
                 targets.output,
                 resized || frame.source_changed,
+                fsr3,
             );
             self.post.prepare_targets(
                 &self.state.device,
@@ -1467,8 +1488,33 @@ impl Renderer {
 
         self.temporal
             .encode(&mut encoder, &mut stamps, &targets.display);
+        // Command buffers submitted before `encoder`: FSR 3.1 records outside wgpu's encoder.
+        let mut earlier = Vec::new();
         if self.temporal.debug != taa::DebugView::Motion {
-            self.reconstruction.encode(&mut encoder, &mut stamps);
+            if let Some(velocity) = self.temporal.velocity().filter(|_| fsr3) {
+                let (near, far, fov_y) = camera.map_or((0.1, 1000.0, 1.0), |camera| {
+                    (camera.near, camera.far, 2.0 * camera.tan_half.y.atan())
+                });
+                earlier = self.reconstruction.encode_fsr3(
+                    device,
+                    &mut encoder,
+                    &mut stamps,
+                    &fsr3::Inputs {
+                        color: targets.hdr.texture(),
+                        depth: targets.depth.texture(),
+                        velocity: velocity.texture(),
+                        exposure: self.post.exposure_state(),
+                        jitter: frame.jitter,
+                        history: frame.history,
+                        near,
+                        far,
+                        fov_y,
+                        sharpness: settings.fsr_sharpness,
+                    },
+                );
+            } else {
+                self.reconstruction.encode(&mut encoder, &mut stamps);
+            }
             self.post
                 .encode(&mut encoder, &mut stamps, &targets.display);
         }
@@ -1476,7 +1522,8 @@ impl Renderer {
         let timing = stamps
             .zip(self.timer.as_ref())
             .map(|(stamps, timer)| timer.finish(&mut encoder, stamps));
-        queue.submit([encoder.finish()]);
+        earlier.push(encoder.finish());
+        queue.submit(earlier);
         let texture_id = targets.texture_id;
         if let Some(((slot, labels), timer)) = timing.zip(self.timer.as_mut()) {
             timer.read_result(slot, labels);
@@ -1569,7 +1616,12 @@ impl Renderer {
             size,
             DEPTH_FORMAT,
             samples,
-            wgpu::TextureUsages::TEXTURE_BINDING,
+            // FSR 3.1 receives depth in the transfer-source layout (see `fsr3.rs`).
+            if samples == 1 {
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC
+            } else {
+                wgpu::TextureUsages::TEXTURE_BINDING
+            },
         );
         let mut egui_renderer = self.state.renderer.write();
         let texture_id = if let Some(targets) = &self.targets {

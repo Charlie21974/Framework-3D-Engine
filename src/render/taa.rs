@@ -20,8 +20,9 @@ fn halton(mut i: u32, base: u32) -> f32 {
     result
 }
 
-fn jitter(index: u32) -> Vec2 {
-    let i = index % 16 + 1;
+/// Halton (2, 3) offset for `index` in a sequence of `phases`, the pattern FSR also uses.
+fn jitter(index: u32, phases: u32) -> Vec2 {
+    let i = index % phases.max(1) + 1;
     Vec2::new(halton(i, 2), halton(i, 3)) - Vec2::splat(0.5)
 }
 
@@ -31,6 +32,8 @@ pub(super) struct Frame {
     pub previous: Mat4,
     pub jitter: Vec2,
     pub source_changed: bool,
+    /// The camera continues the previous frame, so temporal history is valid.
+    pub history: bool,
 }
 
 impl Frame {
@@ -93,6 +96,9 @@ pub(super) struct Temporal {
     buffers: Option<Buffers>,
     previous: Option<Camera>,
     index: u32,
+    /// Set while FSR 3.1 resolves the image instead of TAA: the jitter sequence length. The
+    /// TAA resolve is skipped and motion vectors are still written.
+    pub fsr3_phases: Option<u32>,
     pub debug: DebugView,
 }
 
@@ -115,6 +121,7 @@ impl Temporal {
             buffers: None,
             previous: None,
             index: 0,
+            fsr3_phases: None,
             debug: match std::env::var("FRAMEWORK_DEBUG_VIEW").as_deref() {
                 Ok("motion") => DebugView::Motion,
                 Ok("fxaa") => DebugView::Fxaa,
@@ -181,12 +188,25 @@ impl Temporal {
         self.debug == DebugView::Motion || aa == AntiAliasing::Taa
     }
 
+    fn phases(&self) -> u32 {
+        self.fsr3_phases.unwrap_or(16)
+    }
+
+    /// Camera motion in render pixels, written each frame while temporal AA or FSR 3.1 runs.
+    pub fn velocity(&self) -> Option<&wgpu::TextureView> {
+        self.buffers.as_ref().map(|b| &b.velocity)
+    }
+
     pub fn reset(&mut self) {
         self.previous = None;
     }
 
     pub fn output(&self) -> Option<&wgpu::TextureView> {
-        self.buffers.as_ref().map(|b| &b.output)
+        // FSR 3.1 reads the unresolved colour itself.
+        self.buffers
+            .as_ref()
+            .filter(|_| self.fsr3_phases.is_none())
+            .map(|b| &b.output)
     }
 
     pub fn prepare(
@@ -203,6 +223,7 @@ impl Temporal {
             previous: view.view_projection,
             jitter: Vec2::ZERO,
             source_changed: enabled != self.buffers.is_some(),
+            history: false,
         };
         if !enabled {
             self.buffers = None;
@@ -219,13 +240,14 @@ impl Temporal {
             quality: view.settings.quality,
         };
         let previous = self.previous.take().filter(|p| p.continuous(&camera));
+        frame.history = previous.is_some();
         self.index = if previous.is_some() {
-            (self.index + 1) % 16
+            (self.index + 1) % self.phases()
         } else {
             0
         };
         if view.settings.aa == AntiAliasing::Taa {
-            frame.jitter = jitter(self.index);
+            frame.jitter = jitter(self.index, self.phases());
         }
         frame.previous = previous.as_ref().unwrap_or(&camera).vp;
         // Compose in double precision to avoid cancellation at distant world coordinates.
@@ -238,7 +260,7 @@ impl Temporal {
                 .as_vec4()
                 .to_array(),
             jitter: frame.jitter.to_array(),
-            valid: previous.is_some() as u32,
+            valid: u32::from(frame.history),
             _pad: 0,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
@@ -281,7 +303,7 @@ impl Temporal {
         draw("Motion vectors", &self.motion, &b.motion, &[&b.velocity]);
         if self.debug == DebugView::Motion {
             draw("Motion debug", &self.visualize, &b.debug, &[display]);
-        } else {
+        } else if self.fsr3_phases.is_none() {
             let i = self.index as usize % 2;
             draw(
                 "TAA",
@@ -305,11 +327,12 @@ mod tests {
             let frame = Frame {
                 current: vp,
                 previous: vp,
-                jitter: jitter(i),
+                jitter: jitter(i, 16),
                 source_changed: false,
+                history: true,
             };
             assert!(frame.jitter.abs().max_element() < 0.5);
-            assert_eq!(frame.jitter, jitter(i + 16));
+            assert_eq!(frame.jitter, jitter(i + 16, 16));
             for distance in [1.0, 90.0] {
                 let p = -Vec3::Z * distance;
                 let displacement =
@@ -317,7 +340,10 @@ mod tests {
                 assert!(displacement.abs_diff_eq(frame.jitter, 1e-5));
             }
         }
-        assert!(jitter(0).abs_diff_eq(Vec2::new(0.0, -1.0 / 6.0), 1e-6));
+        assert!(jitter(0, 16).abs_diff_eq(Vec2::new(0.0, -1.0 / 6.0), 1e-6));
+        // FSR 3.1 sequences use the same points over a different length.
+        assert_eq!(jitter(5, 18), jitter(5, 16));
+        assert_eq!(jitter(18, 18), jitter(0, 18));
     }
 
     #[test]

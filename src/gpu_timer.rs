@@ -65,6 +65,13 @@ impl<'a> FrameTimestamps<'a> {
             })
     }
 
+    /// A begin and end query pair for work that spans several passes or command encoders,
+    /// such as FSR 3.1, which records outside wgpu passes.
+    pub fn span(&mut self, label: &'static str) -> Option<(&'a wgpu::QuerySet, u32, u32)> {
+        let query_set = self.query;
+        self.next(label).map(|(begin, end)| (query_set, begin, end))
+    }
+
     pub fn compute(&mut self, label: &'static str) -> Option<wgpu::ComputePassTimestampWrites<'a>> {
         let query_set = self.query;
         self.next(label)
