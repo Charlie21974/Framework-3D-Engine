@@ -5,6 +5,7 @@ use crate::vegetation::{VegetationSettings, noise::hash};
 use std::collections::HashMap;
 
 const MODEL: &str = include_str!("../model.wgsl");
+pub(super) const INSTANCE_STRIDE: u64 = 64;
 pub(super) fn forward_source() -> String {
     format!(
         "{WIND_WGSL}\n{TERRAIN_WGSL}\n{COMMON_WGSL}\n{}\n{MODEL}\n{}",
@@ -362,7 +363,7 @@ impl Models {
                 65536 * 2 * 32,
                 Usage::COPY_DST | Usage::COPY_SRC | Usage::INDIRECT,
             ),
-            instances: storage(65536 * 2 * 48, Usage::VERTEX),
+            instances: storage(65536 * 2 * INSTANCE_STRIDE, Usage::VERTEX),
             trace: std::env::var_os("FRAMEWORK_PLANT_STATS").is_some(),
             frames: 0,
         }
@@ -499,7 +500,7 @@ impl Models {
             pass.set_vertex_buffer(
                 1,
                 self.instances
-                    .slice(u64::from(self.batches.args[i][5]) * 48..),
+                    .slice(u64::from(self.batches.args[i][5]) * INSTANCE_STRIDE..),
             );
             pass.set_index_buffer(variant.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed_indirect(&self.args, i as u64 * 32);

@@ -16,6 +16,10 @@ Enable Grass in Vegetation. Density is the number of candidate blades per square
 
 Add Fern, Flower or Bush layers independently. They use 8 m tiles. Density, slope in degrees, height in metres, blend widths, clumping, patch size and seed control placement for both grass and scatter. Changing a seed redistributes plants. Changing a model set preserves root positions. Increasing stiffness reduces wind sway. Moving interactors stamp a field which recovers over time.
 
+## Wind
+
+Grass and plants sample the same gusts at their roots. Broad fronts roll in the wind direction, roughly 14 metres apart. Raise **Gustiness** to increase the speed difference between crests and lulls. **Turbulence** adds direction changes and makes outer leaves flutter, especially near the top of a plant. The stem stays anchored and plant shadows follow the motion. Set **Speed** to zero to stop wind motion.
+
 ## Plant models
 
 Install the [asset library](asset-library.md) for CC0 Poly Haven plants. Omitted or null `models` selects the following defaults, including for existing .fw3d and .mosswood files.

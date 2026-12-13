@@ -1104,9 +1104,9 @@ fn plant_pipeline(
             attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2],
         },
         wgpu::VertexBufferLayout {
-            array_stride: 48,
+            array_stride: scatter::INSTANCE_STRIDE,
             step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![3=>Float32x4,4=>Float32x4,5=>Float32x4],
+            attributes: &wgpu::vertex_attr_array![3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4],
         },
     ];
     let targets = [Some(wgpu::ColorTargetState {
