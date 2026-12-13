@@ -22,11 +22,13 @@ use crate::{
     scene::{Atmosphere, Entity, Scene, Sun},
     ui::{
         Extension,
+        commands::{self, CommandState, Do, PLAY_REASON, PanelInfo, Registry},
         console::{Console, Severity},
         content::ContentBrowser,
         history::history_ui,
         icons::{self, Icon},
-        outliner::Outliner,
+        outliner::{Hints, Outliner},
+        palette::{Palette, ShortcutsWindow},
         profiler::Profiler,
         settings::{graphics_ui, project_settings_ui},
         theme,
@@ -34,6 +36,7 @@ use crate::{
         workspace::{self, Panel, Preset, Workspace},
     },
 };
+use commands::id;
 
 /// Scene edits requested by menus and panels; the app applies them through the undo history.
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +93,9 @@ pub struct Editor {
     pub console: Console,
     profiler: Profiler,
     overlay: Overlay,
+    commands: Registry,
+    palette: Palette,
+    shortcuts: ShortcutsWindow,
     /// A startup preset, applied on the first frame once subsystem panels are known.
     startup_preset: Option<Preset>,
 }
@@ -117,6 +123,8 @@ pub struct Tools<'a> {
     pub assets: &'a [Asset],
     pub dirty: bool,
     pub importing: bool,
+    /// A confirmation dialog is open: shortcuts and the palette stay quiet.
+    pub modal_open: bool,
     pub graphics: &'a mut Settings,
     pub has_environment: bool,
     pub camera: &'a Camera,
@@ -135,6 +143,8 @@ struct Toolbar {
     command: Option<EditCommand>,
     play: Option<PlayCommand>,
     rename: bool,
+    /// A command chosen from a menu.
+    triggered: Option<String>,
 }
 
 impl Editor {
@@ -158,7 +168,19 @@ impl Editor {
         if let Some(preset) = options.preset {
             workspace.apply_preset(preset, &[]);
         }
+        let (commands, warning) = Registry::new(
+            options
+                .persist_layout
+                .then(commands::default_path)
+                .flatten(),
+        );
+        if let Some(warning) = warning {
+            console.log(Severity::Warning, "Keybindings", warning);
+        }
         Self {
+            commands,
+            palette: Palette::default(),
+            shortcuts: ShortcutsWindow::default(),
             workspace,
             outliner: Outliner::default(),
             console,
@@ -209,7 +231,49 @@ impl Editor {
             self.workspace.dock.retain_tabs(|tab| !unregistered(tab));
         }
 
-        let toolbar = self.toolbar(ctx, scene, selected.is_some(), &mut tools, &metrics, &keys);
+        let panels: Vec<PanelInfo> = tools
+            .extensions
+            .iter()
+            .map(|extension| (extension.key, extension.title))
+            .collect();
+        self.commands.sync(&panels);
+        let state = CommandState {
+            has_selection: selected.is_some(),
+            play: tools.play_state,
+            can_undo: tools.history.undo_label().is_some(),
+            can_redo: tools.history.redo_label().is_some(),
+            importing: tools.importing,
+        };
+        let quiet = tools.modal_open || self.shortcuts.capturing() || self.palette.is_open();
+        let typing = ctx
+            .memory(|memory| memory.focused())
+            .is_some_and(|id| TextEdit::load_state(ctx, id).is_some());
+        let shortcut = (!quiet)
+            .then(|| self.commands.poll(ctx, &state, typing))
+            .flatten();
+        self.outliner.playing = state.play != PlayState::Editing;
+        self.outliner.hints = Hints {
+            rename: self.commands.hint(commands::id::RENAME),
+            duplicate: self.commands.hint(commands::id::DUPLICATE),
+            delete: self.commands.hint(commands::id::DELETE),
+            frame: self.commands.hint(commands::id::FRAME),
+        };
+
+        let mut toolbar = self.toolbar(ctx, scene, &state, &mut tools, &metrics, &keys);
+        let chosen = if tools.modal_open {
+            None
+        } else {
+            self.palette.ui(ctx, &self.commands, &state)
+        };
+        for id in [shortcut, toolbar.triggered.take(), chosen]
+            .into_iter()
+            .flatten()
+        {
+            self.dispatch(ctx, &id, &state, &mut toolbar, &mut tools, &keys);
+        }
+        if let Some(warning) = self.shortcuts.ui(ctx, &mut self.commands) {
+            self.console.log(Severity::Warning, "Keybindings", warning);
+        }
         if toolbar.rename
             && let Some(id) = *selected
         {
@@ -267,11 +331,50 @@ impl Editor {
         }
     }
 
+    /// Carry out a command from a shortcut, menu or the palette.
+    fn dispatch(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+        state: &CommandState,
+        toolbar: &mut Toolbar,
+        tools: &mut Tools<'_>,
+        keys: &[&'static str],
+    ) {
+        let Some(command) = self.commands.command(id) else {
+            return;
+        };
+        if command.gate.disabled(state).is_some() {
+            return;
+        }
+        match command.action.clone() {
+            Do::Action(action) => toolbar.action = Some(action),
+            Do::Edit(edit) => toolbar.command = Some(edit),
+            Do::Rename => toolbar.rename = true,
+            Do::Frame => toolbar.focus = true,
+            Do::ResetView => toolbar.reset = true,
+            Do::Tool(mode) => *tools.mode = mode,
+            Do::Play(play) => toolbar.play = Some(play),
+            Do::TogglePlay => {
+                toolbar.play = Some(if state.play == PlayState::Editing {
+                    PlayCommand::Play
+                } else {
+                    PlayCommand::Stop
+                });
+            }
+            Do::ShowPanel(panel) => self.workspace.focus(panel),
+            Do::Layout(preset) => self.workspace.apply_preset(preset, keys),
+            Do::OpenPalette => self.palette.open(),
+            Do::OpenShortcuts => self.shortcuts.open(),
+        }
+        ctx.request_repaint();
+    }
+
     fn toolbar(
         &mut self,
         ctx: &egui::Context,
         scene: &Scene,
-        has_selection: bool,
+        state: &CommandState,
         tools: &mut Tools<'_>,
         metrics: &Metrics<'_>,
         extensions: &[&'static str],
@@ -293,49 +396,35 @@ impl Editor {
                     ui.label(RichText::new("Framework").size(theme::SIZE_TITLE).strong());
                     ui.add_space(theme::SPACE_XS);
 
+                    let commands = &self.commands;
                     ui.menu_button("File", |ui| {
                         ui.set_min_width(220.0);
-                        for (label, shortcut, action) in [
-                            ("New Scene", "Ctrl+N", Action::New),
-                            ("Open Scene…", "Ctrl+O", Action::Open),
-                            ("Save Scene", "Ctrl+S", Action::Save),
-                            ("Save Scene As…", "Ctrl+Shift+S", Action::SaveAs),
-                        ] {
-                            if ui.add(Button::new(label).shortcut_text(shortcut)).clicked() {
-                                toolbar.action = Some(action);
-                                ui.close();
-                            }
+                        for id in [id::NEW, id::OPEN, id::SAVE, id::SAVE_AS] {
+                            toolbar.triggered = menu_item(ui, commands, state, id, None)
+                                .or(toolbar.triggered.take());
                         }
                         ui.separator();
-                        if ui
-                            .add_enabled(!tools.importing, Button::new("Import Model…"))
-                            .clicked()
-                        {
-                            toolbar.action = Some(Action::Import);
-                            ui.close();
-                        }
+                        toolbar.triggered = menu_item(ui, commands, state, id::IMPORT, None)
+                            .or(toolbar.triggered.take());
                         ui.separator();
-                        for (label, action) in [
-                            ("Open Pinewatch Demo", Action::Demo),
-                            ("Open Fernbrook Woodland", Action::Showcase),
-                        ] {
-                            if ui.button(label).clicked() {
-                                toolbar.action = Some(action);
-                                ui.close();
-                            }
+                        for id in [id::DEMO, id::SHOWCASE] {
+                            toolbar.triggered = menu_item(ui, commands, state, id, None)
+                                .or(toolbar.triggered.take());
                         }
                     });
                     ui.menu_button("Edit", |ui| {
-                        let (command, rename, history) =
-                            edit_menu(ui, has_selection, tools.history);
-                        toolbar.command = command;
-                        toolbar.rename = rename;
-                        if history {
-                            self.workspace.focus(Panel::History);
-                        }
+                        let chosen = edit_menu(ui, commands, state, tools.history);
+                        toolbar.triggered = chosen.or(toolbar.triggered.take());
                     });
                     ui.menu_button("Window", |ui| {
                         self.window_menu(ui, &tools.extensions, extensions);
+                    });
+                    ui.menu_button("Help", |ui| {
+                        ui.set_min_width(220.0);
+                        for id in [id::PALETTE, id::SHORTCUTS] {
+                            toolbar.triggered = menu_item(ui, &self.commands, state, id, None)
+                                .or(toolbar.triggered.take());
+                        }
                     });
                     let _ = scene;
 
@@ -348,21 +437,41 @@ impl Editor {
                         toolbar.action = Some(Action::Import);
                     }
                     toolbar_divider(ui);
-                    for (value, label, tip) in [
-                        (Mode::Translate, "Move", "Translate along world axes (W)"),
-                        (Mode::Rotate, "Rotate", "Rotate around local axes (E)"),
-                        (Mode::Scale, "Scale", "Scale along local axes (R)"),
+                    for (value, label, tip, shortcut) in [
+                        (
+                            Mode::Translate,
+                            "Move",
+                            "Translate along world axes",
+                            id::TOOL_MOVE,
+                        ),
+                        (
+                            Mode::Rotate,
+                            "Rotate",
+                            "Rotate around local axes",
+                            id::TOOL_ROTATE,
+                        ),
+                        (
+                            Mode::Scale,
+                            "Scale",
+                            "Scale along local axes",
+                            id::TOOL_SCALE,
+                        ),
                     ] {
                         if ui
                             .selectable_label(*tools.mode == value, label)
-                            .on_hover_text(tip)
+                            .on_hover_text(self.commands.tip(tip, shortcut))
                             .clicked()
                         {
                             *tools.mode = value;
                         }
                     }
                     toolbar_divider(ui);
-                    toolbar.play = play_controls(ui, tools.play_state, tools.play_time);
+                    toolbar.play = play_controls(
+                        ui,
+                        tools.play_state,
+                        tools.play_time,
+                        &self.commands.hint(id::PLAY_TOGGLE),
+                    );
                     toolbar_divider(ui);
                     egui::containers::menu::MenuButton::new("Graphics")
                         .config(
@@ -376,11 +485,17 @@ impl Editor {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         toolbar.reset = ui
                             .button("Reset View")
-                            .on_hover_text("Restore the starting view (Home)")
+                            .on_hover_text(
+                                self.commands
+                                    .tip("Restore the starting view", id::RESET_VIEW),
+                            )
                             .clicked();
                         toolbar.focus = ui
-                            .add_enabled(has_selection, Button::new("Frame Selection"))
-                            .on_hover_text("Center the camera on the selection (F)")
+                            .add_enabled(state.has_selection, Button::new("Frame Selection"))
+                            .on_hover_text(
+                                self.commands
+                                    .tip("Center the camera on the selection", id::FRAME),
+                            )
                             .clicked();
                     });
                 });
@@ -567,6 +682,44 @@ impl Editor {
     }
 }
 
+/// A tinted frame and a badge on the viewport while the simulation runs, so Play mode is
+/// obvious and the locked scene structure is explained.
+fn paint_play_state(ui: &Ui, rect: egui::Rect, state: PlayState) {
+    let (color, label) = match state {
+        PlayState::Editing => return,
+        PlayState::Playing => (theme::ACCENT, "PLAYING"),
+        PlayState::Paused => (theme::WARNING, "PAUSED"),
+    };
+    if rect.width() < 2.0 || rect.height() < 2.0 {
+        return;
+    }
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, color.gamma_multiply(0.04));
+    painter.rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(2.0_f32, color.gamma_multiply(0.75)),
+        egui::StrokeKind::Inside,
+    );
+    if rect.width() < 260.0 {
+        return;
+    }
+    let text = format!("{label}  ·  stop to edit the scene structure");
+    let galley = painter.layout_no_wrap(text, theme::small(), color);
+    let pill = egui::Rect::from_center_size(
+        egui::pos2(rect.center().x, rect.top() + 18.0),
+        galley.size() + vec2(18.0, 8.0),
+    );
+    painter.rect_filled(pill, 10.0, theme::CHROME.gamma_multiply(0.85));
+    painter.rect_stroke(
+        pill,
+        10.0,
+        egui::Stroke::new(1.0_f32, color.gamma_multiply(0.6)),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(pill.center() - galley.size() / 2.0, galley, color);
+}
+
 fn toolbar_divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(9.0, 18.0), Sense::hover());
     ui.painter().vline(
@@ -663,6 +816,7 @@ impl TabViewer for Tabs<'_, '_> {
                         play_state: self.tools.play_state,
                     },
                 );
+                paint_play_state(ui, response.rect, self.tools.play_state);
                 self.out.response = Some(response);
             }
             Panel::Outliner => {
@@ -741,12 +895,20 @@ impl TabViewer for Tabs<'_, '_> {
     }
 }
 
-fn play_controls(ui: &mut Ui, state: PlayState, time: f64) -> Option<PlayCommand> {
+fn play_controls(ui: &mut Ui, state: PlayState, time: f64, shortcut: &str) -> Option<PlayCommand> {
     let mut command = None;
     let running = state != PlayState::Editing;
+    let suffix = if shortcut.is_empty() {
+        String::new()
+    } else {
+        format!(" ({shortcut})")
+    };
     let (label, tip) = match state {
-        PlayState::Paused => ("▶ Resume", "Resume the simulation"),
-        _ => ("▶ Play", "Simulate the scene; Stop restores it (Ctrl+P)"),
+        PlayState::Paused => ("▶ Resume", "Resume the simulation".to_owned()),
+        _ => (
+            "▶ Play",
+            format!("Simulate the scene; Stop restores it{suffix}"),
+        ),
     };
     if ui
         .add_enabled(state != PlayState::Playing, Button::new(label))
@@ -769,7 +931,7 @@ fn play_controls(ui: &mut Ui, state: PlayState, time: f64) -> Option<PlayCommand
     });
     if ui
         .add_enabled(running, stop)
-        .on_hover_text("Stop and restore the edited scene (Ctrl+P)")
+        .on_hover_text(format!("Stop and restore the edited scene{suffix}"))
         .clicked()
     {
         command = Some(PlayCommand::Stop);
@@ -787,70 +949,74 @@ fn play_controls(ui: &mut Ui, state: PlayState, time: f64) -> Option<PlayCommand
     command
 }
 
-/// Returns the chosen command, whether Rename was chosen and whether to show History.
+/// One menu entry for a registered command: label, shortcut and enabled state come from the
+/// registry. Returns the command's id when clicked.
+fn menu_item(
+    ui: &mut Ui,
+    commands: &Registry,
+    state: &CommandState,
+    id: &str,
+    label: Option<String>,
+) -> Option<String> {
+    let command = commands.command(id)?;
+    let reason = command.gate.disabled(state);
+    let button = Button::new(label.unwrap_or_else(|| command.label.clone()))
+        .shortcut_text(commands.hint(id));
+    let response = ui.add_enabled(reason.is_none(), button);
+    if let Some(reason) = reason {
+        response.on_disabled_hover_text(reason);
+        return None;
+    }
+    response.clicked().then(|| {
+        ui.close();
+        id.to_owned()
+    })
+}
+
+/// The Edit menu. Returns the id of the command chosen.
 fn edit_menu(
     ui: &mut Ui,
-    has_selection: bool,
+    commands: &Registry,
+    state: &CommandState,
     history: &History,
-) -> (Option<EditCommand>, bool, bool) {
+) -> Option<String> {
     ui.set_min_width(220.0);
-    let (undo, redo) = (history.undo_label(), history.redo_label());
-    let mut command = None;
-    let mut item =
-        |ui: &mut Ui, enabled: bool, label: String, shortcut: &str, value: EditCommand| {
-            let button = Button::new(label).shortcut_text(shortcut);
-            if ui.add_enabled(enabled, button).clicked() {
-                command = Some(value);
-                ui.close();
-            }
-        };
+    let mut chosen = None;
+    let mut item = |ui: &mut Ui, id: &str, label: Option<String>| {
+        if let Some(id) = menu_item(ui, commands, state, id, label) {
+            chosen = Some(id);
+        }
+    };
     let step = |verb: &str, label: Option<&str>| {
         label.map_or_else(|| verb.to_owned(), |label| format!("{verb} {label}"))
     };
-    item(
-        ui,
-        undo.is_some(),
-        step("Undo", undo),
-        "Ctrl+Z",
-        EditCommand::Undo,
-    );
-    item(
-        ui,
-        redo.is_some(),
-        step("Redo", redo),
-        "Ctrl+Y",
-        EditCommand::Redo,
-    );
+    item(ui, id::UNDO, Some(step("Undo", history.undo_label())));
+    item(ui, id::REDO, Some(step("Redo", history.redo_label())));
     ui.separator();
-    let mut rename = false;
-    if ui
-        .add_enabled(has_selection, Button::new("Rename").shortcut_text("F2"))
-        .clicked()
-    {
-        rename = true;
-        ui.close();
-    }
-    for (label, shortcut, value) in [
-        ("Duplicate", "Ctrl+D", EditCommand::Duplicate),
-        ("Delete", "Del", EditCommand::Delete),
-        ("Group", "", EditCommand::Group),
-        ("Move to Root", "", EditCommand::Unparent),
+    for id in [
+        id::RENAME,
+        id::DUPLICATE,
+        id::DELETE,
+        id::GROUP,
+        id::UNPARENT,
     ] {
-        item(ui, has_selection, label.into(), shortcut, value);
+        item(ui, id, None);
     }
     ui.separator();
-    ui.menu_button("Create", |ui| {
-        for (label, mesh) in PRIMITIVES {
-            item(ui, true, label.into(), "", EditCommand::Create(mesh));
-        }
-        ui.separator();
-        item(ui, true, "Folder".into(), "", EditCommand::CreateFolder);
-    });
-    let history_panel = ui.button("Show History").clicked();
-    if history_panel {
-        ui.close();
+    if state.play == PlayState::Editing {
+        ui.menu_button("Create", |ui| {
+            for (label, _) in PRIMITIVES {
+                item(ui, &commands::create_id(label), Some(label.to_owned()));
+            }
+            ui.separator();
+            item(ui, id::CREATE_FOLDER, Some("Folder".to_owned()));
+        });
+    } else {
+        ui.add_enabled(false, Button::new("Create"))
+            .on_disabled_hover_text(PLAY_REASON);
     }
-    (command, rename, history_panel)
+    item(ui, id::SHOW_HISTORY, None);
+    chosen
 }
 
 /// The Inspector panel. Returns an edit to record when anything changed.
@@ -1192,6 +1358,16 @@ mod tests {
         ctx: &egui::Context,
         extensions: Vec<Extension<'_>>,
     ) -> (Viewport, Vec<String>) {
+        draw_with(editor, ctx, extensions, Vec::new(), PlayState::Editing)
+    }
+
+    fn draw_with(
+        editor: &mut Editor,
+        ctx: &egui::Context,
+        extensions: Vec<Extension<'_>>,
+        events: Vec<egui::Event>,
+        play_state: PlayState,
+    ) -> (Viewport, Vec<String>) {
         let mut scene = Scene::demo();
         let mut selected = Some(1);
         let mut mode = Mode::Translate;
@@ -1205,6 +1381,7 @@ mod tests {
         let output = ctx.run(
             RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
+                events,
                 ..Default::default()
             },
             |ctx| {
@@ -1217,12 +1394,13 @@ mod tests {
                     Tools {
                         mode: &mut mode,
                         history: &history,
-                        play_state: PlayState::Editing,
+                        play_state,
                         play_time: 0.0,
                         browser: Some(&mut browser),
                         assets: &[],
                         dirty: false,
                         importing: false,
+                        modal_open: false,
                         graphics: &mut graphics,
                         has_environment: false,
                         camera: &camera,
@@ -1242,6 +1420,88 @@ mod tests {
             })
             .collect();
         (result.expect("editor drew"), texts)
+    }
+
+    fn press(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn shortcuts_route_through_the_registry_and_play_mode_blocks_structure_changes() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::new(
+            &ctx,
+            Options {
+                persist_layout: false,
+                preset: None,
+            },
+        );
+        let ctrl = egui::Modifiers::COMMAND;
+        let none = egui::Modifiers::NONE;
+        let run = |editor: &mut Editor, key, modifiers, play| {
+            draw_with(editor, &ctx, Vec::new(), vec![press(key, modifiers)], play).0
+        };
+
+        let viewport = run(&mut editor, egui::Key::D, ctrl, PlayState::Editing);
+        assert_eq!(viewport.command, Some(EditCommand::Duplicate));
+        let viewport = run(&mut editor, egui::Key::Delete, none, PlayState::Editing);
+        assert_eq!(viewport.command, Some(EditCommand::Delete));
+        let viewport = run(
+            &mut editor,
+            egui::Key::S,
+            ctrl.plus(egui::Modifiers::SHIFT),
+            PlayState::Editing,
+        );
+        assert!(matches!(viewport.action, Some(Action::SaveAs)));
+        let viewport = run(&mut editor, egui::Key::F, none, PlayState::Editing);
+        assert!(viewport.focus);
+        let viewport = run(&mut editor, egui::Key::P, ctrl, PlayState::Editing);
+        assert!(matches!(viewport.play, Some(PlayCommand::Play)));
+        let viewport = run(&mut editor, egui::Key::P, ctrl, PlayState::Playing);
+        assert!(matches!(viewport.play, Some(PlayCommand::Stop)));
+
+        // Structure edits do nothing during Play, but the viewport and file commands still work.
+        for (key, modifiers) in [
+            (egui::Key::D, ctrl),
+            (egui::Key::Delete, none),
+            (egui::Key::Z, ctrl),
+        ] {
+            let viewport = run(&mut editor, key, modifiers, PlayState::Playing);
+            assert_eq!(viewport.command, None, "{key:?}");
+        }
+        let viewport = run(&mut editor, egui::Key::S, ctrl, PlayState::Playing);
+        assert!(matches!(viewport.action, Some(Action::Save)));
+
+        // Rebinding moves the shortcut and the old key goes quiet.
+        editor.commands.assign(
+            commands::id::DELETE,
+            commands::Shortcut::key(egui::Key::Backspace),
+            false,
+        );
+        let viewport = run(&mut editor, egui::Key::Delete, none, PlayState::Editing);
+        assert_eq!(viewport.command, None);
+        let viewport = run(&mut editor, egui::Key::Backspace, none, PlayState::Editing);
+        assert_eq!(viewport.command, Some(EditCommand::Delete));
+
+        // The palette opens on F1 and ignores shortcuts until it closes.
+        draw_with(
+            &mut editor,
+            &ctx,
+            Vec::new(),
+            vec![press(egui::Key::F1, none)],
+            PlayState::Editing,
+        );
+        assert!(editor.palette.is_open());
+        let viewport = run(&mut editor, egui::Key::D, ctrl, PlayState::Editing);
+        assert_eq!(viewport.command, None);
+        run(&mut editor, egui::Key::Escape, none, PlayState::Editing);
+        assert!(!editor.palette.is_open());
     }
 
     #[test]

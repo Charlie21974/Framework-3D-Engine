@@ -4,11 +4,13 @@
 //! animation) takes one line in `main.rs`: push an [`Extension`] into `Tools::extensions`.
 //! It then appears in **Window → Panels**, can be docked anywhere and is saved with layouts.
 
+pub mod commands;
 pub mod console;
 pub mod content;
 pub mod history;
 pub mod icons;
 pub mod outliner;
+pub mod palette;
 pub mod profiler;
 pub mod settings;
 pub mod theme;
