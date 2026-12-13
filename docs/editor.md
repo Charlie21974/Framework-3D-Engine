@@ -57,6 +57,10 @@ A semi-transparent overlay in the top-left of the viewport. **Minimal** shows FP
 
 The **Display** section has a **VSync** checkbox. Turn it off to present frames as soon as they are ready, which raises the frame rate but may tear. The windowing backend fixes VSync when the window is created, so the change applies on the next start and the panel says so until then. The choice is saved to `<config>/Framework3D/preferences.json`. Benchmarks always run without VSync.
 
+## Look and accessibility
+
+The editor uses one fixed dark theme. The Outliner rows and the 3D viewport carry labels for assistive technology. There are no settings yet for theme, contrast or interface size.
+
 ## Editing and play
 
 Use **Edit → Undo** and **Redo** to step through edit commands. The toolbar's Play control starts simulation from the edit scene. Pause holds the current runtime state, Play resumes it, and Stop restores the edit scene.
