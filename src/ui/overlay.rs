@@ -4,9 +4,6 @@
 //! `overlay_ui` draws over a rectangle (the viewport). The detail level is kept in
 //! `<config>/Framework3D/overlay.json` next to `preferences.json` and cached in egui memory.
 
-// TODO(lead): remove this allow once `overlay_ui` is called from editor.rs.
-#![allow(dead_code)]
-
 use std::{collections::VecDeque, time::Duration};
 
 use eframe::egui::{
@@ -127,10 +124,12 @@ impl Ring {
         self.samples.push_back(ms);
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.samples.len()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.samples.is_empty()
     }

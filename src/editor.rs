@@ -29,6 +29,7 @@ use crate::{
         icons::{self, Icon},
         inspect,
         outliner::{Hints, Outliner},
+        overlay as perf_overlay,
         palette::{Palette, ShortcutsWindow},
         profiler::Profiler,
         settings::{graphics_ui, project_settings_ui},
@@ -134,6 +135,8 @@ pub struct Tools<'a> {
     pub geometry: &'a Geometry,
     /// A GPU timing that arrived this frame, for the profiler.
     pub gpu_sample: Option<Duration>,
+    /// Per-pass GPU timings for the performance overlay.
+    pub gpu_passes: &'a [(&'static str, Duration)],
     /// Subsystem panels; see [`Extension`].
     pub extensions: Vec<Extension<'a>>,
 }
@@ -356,6 +359,9 @@ impl Editor {
             Do::Rename => toolbar.rename = true,
             Do::Frame => toolbar.focus = true,
             Do::ResetView => toolbar.reset = true,
+            Do::CyclePerfOverlay => {
+                perf_overlay::cycle_overlay_level(ctx);
+            }
             Do::Tool(mode) => *tools.mode = mode,
             Do::Play(play) => toolbar.play = Some(play),
             Do::TogglePlay => {
@@ -820,6 +826,15 @@ impl TabViewer for Tabs<'_, '_> {
                     },
                 );
                 paint_play_state(ui, response.rect, self.tools.play_state);
+                let ctx = ui.ctx().clone();
+                perf_overlay::overlay_ui(
+                    &ctx,
+                    response.rect,
+                    self.metrics,
+                    perf_overlay::overlay_level(&ctx),
+                    self.tools.graphics.upscaler,
+                    self.tools.gpu_passes,
+                );
                 self.out.response = Some(response);
             }
             Panel::Outliner => {
@@ -1425,6 +1440,7 @@ mod tests {
                         camera: &camera,
                         geometry: &geometry,
                         gpu_sample: None,
+                        gpu_passes: &[],
                         extensions: extensions.take().unwrap_or_default(),
                     },
                 ));

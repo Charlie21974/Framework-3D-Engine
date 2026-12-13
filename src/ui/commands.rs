@@ -43,6 +43,7 @@ pub mod id {
     pub const CREATE_FOLDER: &str = "create.folder";
     pub const FRAME: &str = "view.frame";
     pub const RESET_VIEW: &str = "view.reset";
+    pub const PERF_OVERLAY: &str = "view.perf_overlay";
     pub const TOOL_MOVE: &str = "tool.move";
     pub const TOOL_ROTATE: &str = "tool.rotate";
     pub const TOOL_SCALE: &str = "tool.scale";
@@ -155,6 +156,7 @@ pub enum Do {
     Rename,
     Frame,
     ResetView,
+    CyclePerfOverlay,
     Tool(Mode),
     Play(PlayCommand),
     TogglePlay,
@@ -438,6 +440,14 @@ fn builtin() -> Vec<Command> {
             "Reset View",
             &[Shortcut::key(Key::Home)],
             Do::ResetView,
+            Always,
+        ),
+        c(
+            id::PERF_OVERLAY,
+            "View",
+            "Cycle Performance Overlay",
+            &[],
+            Do::CyclePerfOverlay,
             Always,
         ),
         c(
