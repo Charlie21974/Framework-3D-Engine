@@ -11,6 +11,7 @@ pub mod history;
 pub mod icons;
 pub mod inspect;
 pub mod outliner;
+pub mod overlay;
 pub mod palette;
 pub mod preferences;
 pub mod profiler;

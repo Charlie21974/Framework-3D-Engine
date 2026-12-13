@@ -1332,6 +1332,7 @@ impl eframe::App for FrameworkEngine {
                 camera: &self.camera,
                 geometry: &self.geometry,
                 gpu_sample: self.renderer.gpu_sample(),
+                gpu_passes: self.renderer.gpu_passes(),
                 extensions: vec![
                     ui::Extension::new("terrain", "Terrain", |ui, scene, _| {
                         self.terrain_visible = true;

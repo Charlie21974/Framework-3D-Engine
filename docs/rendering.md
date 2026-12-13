@@ -18,7 +18,7 @@ Sun shadows split the view into cascades. PCF filters the depth comparisons over
 
 ## Upscaling
 
-Choose **Graphics → Advanced → Upscaling**. Off is the default and keeps the existing render scale and AA path. [AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) works with the selected AA method. For Native AA, select TAA to accumulate native samples at 100% scale. FSR 1 itself is spatial.
+Choose **Graphics → Upscaling**. Off is the default and keeps the existing render scale and AA path. [AMD FidelityFX Super Resolution 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) works with the selected AA method. For Native AA, select TAA to accumulate native samples at 100% scale. FSR 1 itself is spatial.
 
 | Mode | Per-axis divisor | Render pixels at 1920×1080 and 100% scale |
 | --- | ---: | ---: |
