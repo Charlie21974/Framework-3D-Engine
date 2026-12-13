@@ -269,16 +269,21 @@ struct Binding {
 
 // Both glTF loaders visit nodes parent-first and emit triangles in primitive order.
 // The static importer reverses winding under mirrored transforms.
-fn bind_parts(frame: &Frame<'_>, id: u32, model: &CharacterModel) -> Result<Vec<Binding>, String> {
+fn bind_parts(
+    scene: &crate::scene::Scene,
+    assets: &[crate::assets::Asset],
+    id: u32,
+    model: &CharacterModel,
+) -> Result<Vec<Binding>, String> {
     let mut parts = Vec::new();
-    for child in &frame.scene.entities {
+    for child in &scene.entities {
         if child.id != id && (child.parent != Some(id) || child.has_component(ANIMATOR)) {
             continue;
         }
         let Some(kind @ MeshKind::Imported { asset, part }) = child.mesh else {
             continue;
         };
-        let Some(source) = frame.assets.iter().find(|a| a.id == asset) else {
+        let Some(source) = assets.iter().find(|a| a.id == asset) else {
             continue;
         };
         let index = part as usize;
@@ -472,6 +477,149 @@ impl Animation {
     }
 }
 
+/// Editor-time preview of one animator entity. It loads the model exactly as Play does and
+/// skins it to a caller-chosen pose. It never touches the scene: the caller hands the returned
+/// parts to the renderer (the same channel as [`Animation::output`]) and clears them to restore
+/// the bind pose.
+pub struct Preview {
+    pub entity: u32,
+    pub model: Arc<CharacterModel>,
+    /// Where each clip of `model` comes from: "Embedded" or the library file name.
+    pub sources: Vec<String>,
+    locomotion: Option<Locomotion>,
+    parts: Vec<Binding>,
+}
+
+impl Animation {
+    /// Build a preview for `id`, which must carry a valid `animator` component.
+    pub fn preview(
+        &mut self,
+        scene: &crate::scene::Scene,
+        assets: &[crate::assets::Asset],
+        id: u32,
+    ) -> Result<Preview, String> {
+        let animator = scene
+            .entity(id)
+            .and_then(|e| e.component::<Animator>(ANIMATOR))
+            .ok_or("the entity has no animator")??
+            .checked()?;
+        let model = self.model(&animator)?;
+        let parts = bind_parts(scene, assets, id, &model)?;
+        let locomotion = Locomotion::new(&model, &animator.locomotion);
+        // Embedded clips come first, then library clips in library order (see `model`).
+        let embedded = if animator.libraries.is_empty() {
+            model.clips.len()
+        } else {
+            let base = Animator {
+                libraries: Vec::new(),
+                ..animator.clone()
+            };
+            self.model(&base)?.clips.len()
+        };
+        let model_dir = self.resolve(&animator.model, None);
+        let library_files: Vec<_> = animator
+            .libraries
+            .iter()
+            .map(|name| (name, self.resolve(name, model_dir.parent())))
+            .collect();
+        let sources = model
+            .clips
+            .iter()
+            .enumerate()
+            .map(|(i, clip)| {
+                if i < embedded {
+                    return "Embedded".to_owned();
+                }
+                library_files
+                    .iter()
+                    .find(|(_, path)| {
+                        self.libraries.get(path).is_some_and(|library| {
+                            library
+                                .clips
+                                .iter()
+                                .any(|c| c.name.eq_ignore_ascii_case(&clip.name))
+                        })
+                    })
+                    .map_or_else(|| "Library".to_owned(), |(name, _)| file_label(name))
+            })
+            .collect();
+        Ok(Preview {
+            entity: id,
+            model,
+            sources,
+            locomotion,
+            parts,
+        })
+    }
+
+    /// The file a model or library path resolves to, as Play would load it.
+    pub fn resolve_path(&self, path: &str, model_dir: Option<&Path>) -> PathBuf {
+        self.resolve(path, model_dir)
+    }
+}
+
+fn file_label(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned())
+}
+
+impl Preview {
+    /// Whether the automatic locomotion driver could be built (idle and a gait found).
+    pub fn has_locomotion(&self) -> bool {
+        self.locomotion.is_some()
+    }
+
+    /// Advance the locomotion driver by `dt` with no physics (flat ground at the entity's
+    /// origin height) and return its pose.
+    pub fn locomotion_pose(
+        &mut self,
+        scene: &crate::scene::Scene,
+        input: Input,
+        dt: f32,
+    ) -> Option<super::pose::Pose> {
+        let world = scene.world_matrix(self.entity);
+        let floor = world.w_axis.y;
+        let driver = self.locomotion.as_mut()?;
+        Some(
+            driver
+                .update(&self.model, input, world, dt, |_| Some((floor, Vec3::Y)))
+                .pose,
+        )
+    }
+
+    /// Skin every bound part to `pose` (the skeleton's rest pose restores the bind shape).
+    pub fn skin(&mut self, pose: &super::pose::Pose) -> Vec<SkinnedPart> {
+        let joints = self.model.skeleton.model_matrices(pose);
+        let mut out = Vec::with_capacity(self.parts.len());
+        for binding in &mut self.parts {
+            let MeshKind::Imported { part, .. } = binding.kind else {
+                continue;
+            };
+            let skin = &self.model.meshes[part as usize];
+            if Arc::strong_count(&binding.mesh) != 1 {
+                binding.mesh = Arc::default();
+            }
+            let mesh = Arc::get_mut(&mut binding.mesh).unwrap();
+            super::skinning::skin_into(
+                &skin.vertices,
+                &skin.skin_matrices(&joints),
+                &mut mesh.vertices,
+            );
+            for (vertex, source) in mesh.vertices.iter_mut().zip(&binding.original.vertices) {
+                vertex.uv = source.uv;
+            }
+            out.push(SkinnedPart {
+                entity: binding.entity,
+                kind: binding.kind,
+                bounds: crate::visibility::Bounds::from_mesh(mesh),
+                mesh: binding.mesh.clone(),
+            });
+        }
+        out
+    }
+}
+
 /// Move and turn a transform by root motion given in the entity's model space.
 fn apply_motion(transform: &mut Transform, motion: super::clip::Motion) {
     if motion.translation == Vec3::ZERO && motion.yaw == 0.0 {
@@ -510,7 +658,7 @@ impl System for Animation {
         for (id, name, data) in animated {
             let built = data.and_then(Animator::checked).and_then(|animator| {
                 let model = self.model(&animator)?;
-                let parts = bind_parts(frame, id, &model)?;
+                let parts = bind_parts(frame.scene, frame.assets, id, &model)?;
                 let mut controller = Controller::new(model, &animator.controller)?;
                 if !animator.clip.is_empty() {
                     controller.play(&animator.clip, 0.0)?;
@@ -712,6 +860,40 @@ mod tests {
             entity.components.insert(ANIMATOR.into(), bad.clone());
             assert!(components::validate(&entity).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn preview_skins_a_pose_without_touching_the_scene() {
+        let asset = crate::assets::import(&resolve_model(DEFAULT_MODEL), 42).unwrap();
+        let mut scene = Scene::empty();
+        let id = scene.place_model(&asset).unwrap();
+        scene
+            .entity_mut(id)
+            .unwrap()
+            .set_component(ANIMATOR, &json!({}))
+            .unwrap();
+        let before = scene.clone();
+        let mut preview = Animation::default()
+            .preview(&scene, std::slice::from_ref(&asset), id)
+            .unwrap();
+        assert_eq!(preview.sources.len(), preview.model.clips.len());
+        assert!(preview.sources.iter().all(|s| s == "Embedded"));
+        let clip = &preview.model.clips[0];
+        let pose = clip.pose_at(&preview.model.skeleton, clip.duration * 0.5);
+        let bind = preview.skin(&preview.model.skeleton.rest_pose());
+        let moved = preview.skin(&pose);
+        assert_eq!(moved.len(), asset.parts.len());
+        assert!(
+            bind.iter()
+                .zip(&moved)
+                .any(|(a, b)| bytemuck::cast_slice::<_, u8>(&a.mesh.vertices)
+                    != bytemuck::cast_slice::<_, u8>(&b.mesh.vertices))
+        );
+        assert_eq!(scene.entities.len(), before.entities.len());
+        assert_eq!(
+            scene.entity(id).unwrap().transform,
+            before.entity(id).unwrap().transform
+        );
     }
 
     #[test]

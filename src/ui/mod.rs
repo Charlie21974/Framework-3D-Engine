@@ -4,6 +4,7 @@
 //! animation) takes one line in `main.rs`: push an [`Extension`] into `Tools::extensions`.
 //! It then appears in **Window → Panels**, can be docked anywhere and is saved with layouts.
 
+pub mod anim_preview;
 pub mod commands;
 pub mod console;
 pub mod content;
