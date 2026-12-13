@@ -164,7 +164,7 @@ pub struct Form {
     pub width: u32,
     pub height: u32,
     pub graphics: Quality,
-    pub latency: export::latency::Settings,
+    pub latency: crate::latency::Settings,
     /// Folder that will contain the game's output folder.
     pub parent: String,
 }

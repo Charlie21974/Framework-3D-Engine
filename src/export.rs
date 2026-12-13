@@ -9,9 +9,6 @@ use std::{
     time::Instant,
 };
 
-#[path = "latency.rs"]
-pub mod latency;
-
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -22,7 +19,7 @@ pub struct GameManifest {
     pub fullscreen: bool,
     pub graphics: Quality,
     #[serde(default)]
-    pub latency: latency::Settings,
+    pub latency: crate::latency::Settings,
     pub version: String,
 }
 

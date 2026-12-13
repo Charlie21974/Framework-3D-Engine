@@ -9,7 +9,7 @@ use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew, WgpuSetupExisting};
 use std::sync::OnceLock;
 
 /// Optional GPU capabilities enabled when the device was created.
-// Read by the Anti-Lag 2 and FidelityFX integrations (Wave 3, in progress).
+// `vulkan` is read by the FidelityFX integration (Wave 3, in progress).
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Capabilities {
@@ -22,7 +22,6 @@ pub struct Capabilities {
 static CAPABILITIES: OnceLock<Capabilities> = OnceLock::new();
 
 /// What the running device supports; all false before [`setup`] or when it fell back.
-#[allow(dead_code)]
 pub fn capabilities() -> Capabilities {
     CAPABILITIES.get().copied().unwrap_or_default()
 }

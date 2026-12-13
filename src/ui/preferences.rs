@@ -10,7 +10,7 @@ use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
 
 use super::theme;
-use crate::export::latency::{FpsCap, Settings};
+use crate::latency::{FpsCap, Settings};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -81,7 +81,7 @@ pub fn vsync_ui(ui: &mut Ui) {
     if RUNNING_VSYNC
         .get()
         .is_some_and(|running| *running != preferences.vsync)
-        || crate::export::latency::running().is_some_and(|running| running != preferences.latency)
+        || crate::latency::running().is_some_and(|running| running != preferences.latency)
     {
         ui.label(
             RichText::new("Applies on next start")
@@ -123,7 +123,7 @@ pub(super) fn latency_ui(ui: &mut Ui, settings: &mut Settings) {
             settings.fps_cap = preset;
         }
         if let FpsCap::Custom(fps) = &mut settings.fps_cap {
-            ui.add(egui::DragValue::new(fps).range(1..=u32::MAX));
+            ui.add(egui::DragValue::new(fps).range(10..=1000));
         }
     });
     if crate::gpu::capabilities().anti_lag {

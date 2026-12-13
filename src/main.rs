@@ -17,6 +17,7 @@ mod gpu;
 mod gpu_timer;
 mod graphics;
 mod history;
+mod latency;
 mod launch;
 mod library;
 mod lod;
@@ -163,6 +164,7 @@ struct FrameworkEngine {
     material_editor: material_graph::MaterialEditor,
     /// The live AI bridge and the AI panel's state.
     ai: ai::Live,
+    pacing: latency::FramePacing,
 }
 
 impl FrameworkEngine {
@@ -262,6 +264,12 @@ impl FrameworkEngine {
             ai: ai::Live::start(
                 &cc.egui_ctx,
                 !game && launch.capture.is_none() && !launch.benchmark,
+            ),
+            pacing: latency::FramePacing::new(
+                &cc.wgpu_render_state
+                    .as_ref()
+                    .ok_or("Framework 3D Engine requires the wgpu renderer")?
+                    .device,
             ),
             loaded_hdri: None,
             capture: launch.capture,
@@ -1468,7 +1476,18 @@ impl FrameworkEngine {
 }
 
 impl eframe::App for FrameworkEngine {
+    /// eframe calls this once per painted frame, after tessellation and immediately before
+    /// egui-wgpu records, submits and presents. It is the closest hook to `vkQueuePresentKHR`
+    /// that eframe exposes, so the Anti-Lag 2 PRESENT marker goes here. The colour is
+    /// eframe's default.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        self.pacing.before_present();
+        egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Frame limiter and Anti-Lag 2 INPUT marker, before the frame's input is used.
+        self.pacing.before_input();
         let _update_timer = performance::begin_update();
         if self.loading_scene(ctx) {
             return;
@@ -1923,6 +1942,15 @@ fn main() -> eframe::Result {
     }
     let mut title = "Framework 3D Engine".to_owned();
     let mut fullscreen = false;
+    // Benchmarks run uncapped; exported games use their manifest, the editor its preferences.
+    let latency = if launch.benchmark {
+        latency::Settings::default()
+    } else if let Some((_, game)) = &detected {
+        game.latency
+    } else {
+        ui::preferences::Preferences::load().latency
+    };
+    latency::set_running(latency);
     if let Some((dir, game)) = detected {
         title = game.name;
         fullscreen = game.fullscreen;
