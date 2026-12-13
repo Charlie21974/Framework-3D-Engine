@@ -8,6 +8,7 @@ use std::{
 
 use glam::{Quat, Vec3};
 use rapier3d::{parry::bounding_volume::BoundingVolume, prelude as rp};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
@@ -54,6 +55,48 @@ pub struct Link {
 /// Physics components of one entity, to notice edits made while playing.
 type Signature = (u32, Option<u32>, [Option<Value>; 4]);
 
+/// Stable entity ids only. Rapier handles and contact caches are local to a world.
+#[derive(Serialize, Deserialize)]
+pub struct PhysicsSnapshot {
+    version: u32,
+    accumulator: f32,
+    bodies: std::collections::BTreeMap<u32, BodySnapshot>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct BodySnapshot {
+    kind: SavedKind,
+    pose: (Vec3, Quat),
+    previous: (Vec3, Quat),
+    from: (Vec3, Quat),
+    linear: Vec3,
+    angular: Vec3,
+    sleeping: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+enum SavedKind {
+    Body(BodyType),
+    Character(character::CharacterSnapshot),
+}
+
+impl PhysicsSnapshot {
+    const VERSION: u32 = 1;
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.version != Self::VERSION
+            || self.accumulator.abs() > STEP
+            || self.bodies.values().any(|b| {
+                [b.pose, b.previous, b.from]
+                    .iter()
+                    .any(|(_, q)| !q.is_normalized())
+            })
+        {
+            return Err("Invalid or incompatible physics snapshot".into());
+        }
+        Ok(())
+    }
+}
+
 pub struct Sim {
     pub world: rp::PhysicsWorld,
     pub links: Vec<Link>,
@@ -77,6 +120,74 @@ pub struct Sim {
 }
 
 impl Sim {
+    pub fn snapshot(&self) -> PhysicsSnapshot {
+        let bodies = self
+            .links
+            .iter()
+            .map(|link| {
+                let body = &self.world.bodies[link.handle];
+                let kind = match link.kind {
+                    LinkKind::Body(t) => SavedKind::Body(t),
+                    LinkKind::Character(i) => SavedKind::Character(self.characters[i].snapshot()),
+                };
+                (
+                    link.entity,
+                    BodySnapshot {
+                        kind,
+                        pose: from_pose(body.position()),
+                        previous: link.prev,
+                        from: link.from,
+                        linear: from_rapier(body.linvel()),
+                        angular: from_rapier(body.angvel()),
+                        sleeping: body.is_sleeping(),
+                    },
+                )
+            })
+            .collect();
+        PhysicsSnapshot {
+            version: PhysicsSnapshot::VERSION,
+            accumulator: self.accumulator,
+            bodies,
+        }
+    }
+
+    /// Apply a validated snapshot to a fresh world. New or retyped entities
+    /// retain their initial state, and removed entities have no link to visit.
+    pub fn restore(&mut self, snapshot: &PhysicsSnapshot) {
+        self.accumulator = snapshot.accumulator;
+        for link in &mut self.links {
+            let Some(saved) = snapshot.bodies.get(&link.entity) else {
+                continue;
+            };
+            match (link.kind, &saved.kind) {
+                (LinkKind::Body(a), SavedKind::Body(b)) if a == *b => {}
+                (LinkKind::Character(i), SavedKind::Character(c)) => self.characters[i].restore(c),
+                _ => continue,
+            }
+            let body = &mut self.world.bodies[link.handle];
+            body.set_position(pose(saved.pose.0, saved.pose.1), true);
+            // Rapier ignores velocity setters on position-driven kinematics.
+            // Seed their previous step velocity before the first world step,
+            // then immediately return control to the position target.
+            let kind = body.body_type();
+            if kind == rp::RigidBodyType::KinematicPositionBased {
+                body.set_body_type(rp::RigidBodyType::KinematicVelocityBased, false);
+            }
+            body.set_linvel(to_rapier(saved.linear), true);
+            body.set_angvel(to_rapier(saved.angular), true);
+            body.set_body_type(kind, false);
+            if saved.sleeping {
+                body.sleep();
+            }
+            link.prev = saved.previous;
+            link.curr = saved.pose;
+            link.from = saved.from;
+            link.written = None;
+        }
+        self.refresh_queries();
+        self.collect_interactors();
+    }
+
     pub fn build(scene: &Scene, geometry: &Geometry, log: &mut Vec<String>) -> Self {
         let (collision_tx, collisions) = channel();
         let (force_tx, forces) = channel();
@@ -562,10 +673,7 @@ impl Sim {
         }
     }
 
-    fn prepare_characters(&mut self) {
-        if !self.characters.iter().any(|c| c.placement_pending) {
-            return;
-        }
+    fn refresh_queries(&mut self) {
         let world = &mut self.world;
         // Casts precede Rapier's step. Include newly built colliders and any
         // solids teleported in the same request batch as the character.
@@ -579,6 +687,14 @@ impl Sim {
                 collider.compute_aabb(),
             );
         }
+    }
+
+    fn prepare_characters(&mut self) {
+        if !self.characters.iter().any(|c| c.placement_pending) {
+            return;
+        }
+        self.refresh_queries();
+        let world = &mut self.world;
         for character in &mut self.characters {
             if !character.placement_pending {
                 continue;

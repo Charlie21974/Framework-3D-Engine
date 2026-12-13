@@ -448,6 +448,26 @@ static TOOLS: &[Tool] = &[
         "Start play mode: gameplay systems run on a copy of the scene and Stop restores it. Headless, seconds simulates that much time at 60 steps per second."
     ),
     tool!(
+        "save_game",
+        "play",
+        Action,
+        false,
+        None,
+        slot_schema,
+        Engine(save_game),
+        "Save the current Play state to a named slot, replacing any previous save in that slot. Works in a live or headless Play session."
+    ),
+    tool!(
+        "load_game",
+        "play",
+        Action,
+        false,
+        None,
+        slot_schema,
+        Engine(load_game),
+        "Restore a slot into the current Play session. The saved scene name must match. Stop still restores the original editor scene."
+    ),
+    tool!(
         "play_stop",
         "play",
         Action,
@@ -705,6 +725,13 @@ fn play_schema() -> Value {
     object(
         json!({"seconds": {"type": "number", "minimum": 0, "maximum": 60, "description": "Headless only: simulate this many seconds right away."}}),
         &[],
+    )
+}
+
+fn slot_schema() -> Value {
+    object(
+        json!({"slot":{"type":"string","minLength":1,"maxLength":64,"description":"Slot name without extension, up to 64 UTF-8 bytes. Use letters, numbers, underscores and hyphens."}}),
+        &["slot"],
     )
 }
 
@@ -1658,6 +1685,24 @@ fn play_start(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
         "time": ctx.runtime.time(),
         "log": ctx.runtime.take_log(),
     }))
+}
+
+fn save_game(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
+    let slot = field::<String>(input, "slot")?.ok_or("slot is required")?;
+    ctx.runtime.save_game(&slot)?;
+    ctx.runtime
+        .apply_pending_game(ctx.scene, ctx.geometry, ctx.camera)
+        .map_err(|e| e.to_string())?;
+    Ok(json!({"saved":slot,"time":ctx.runtime.time()}))
+}
+
+fn load_game(ctx: &mut EngineContext<'_>, input: &Value) -> Outcome {
+    let slot = field::<String>(input, "slot")?.ok_or("slot is required")?;
+    ctx.runtime.load_game(&slot)?;
+    ctx.runtime
+        .apply_pending_game(ctx.scene, ctx.geometry, ctx.camera)
+        .map_err(|e| e.to_string())?;
+    Ok(json!({"loaded":slot,"time":ctx.runtime.time()}))
 }
 
 fn play_stop(ctx: &mut EngineContext<'_>, _: &Value) -> Outcome {

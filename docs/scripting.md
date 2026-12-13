@@ -35,3 +35,28 @@ Open **Window → Script Editor** or use the Scripting layout. Browse, create, e
 - [Easing](../assets/scripts/easing.rhai) provides a shared smooth interpolation function.
 
 See the [component](../src/scripting/mod.rs), [sandbox](../src/scripting/engine.rs) and [panel](../src/scripting/panel.rs).
+
+## Save and load
+
+`save_game("slot1")` and `load_game("slot1")` queue a request at the end of the current start or update frame. The next update sees the restored values. Only one request is handled per frame. Use a pressed key or a one-time event to avoid repeated saves. Invalid slots raise a script error. File errors go to the runtime log.
+
+```rhai
+fn start() {
+    this.coins = 0;
+}
+fn update(dt) {
+    if key_pressed("f5") {
+        set_save_payload(#{ checkpoint: "gate" });
+        save_game("slot1");
+    }
+    if key_pressed("f9") {
+        load_game("slot1");
+    }
+}
+```
+
+The shared map returned by `save_payload()` is a copy. Replace it with `set_save_payload(map)`. Use JSON-compatible values. Store per-instance variables on `this`. Numbers, strings, characters, booleans, unit, vectors, arrays and maps are supported. Function pointers and other engine objects cannot be saved.
+
+Version 2 saves store scene name, entity IDs and transforms, elapsed time, script fields and payload. Physics uses a direct snapshot of body poses, velocities, sleep state and character movement and camera state. Loading rebuilds physics once and restores matching IDs. New entities keep their current transforms and script fields. Removed entities are ignored. Stop still restores the original editor scene. See [save compatibility](export.md#save-compatibility).
+
+Slots allow letters, numbers, underscores and hyphens up to 64 UTF-8 bytes. Use a name without an extension. Files live under `%APPDATA%/<GameName>/saves/<slot>.json` on Windows, with `XDG_CONFIG_HOME` or `~/.config` as fallbacks. Editor Play uses `Framework3D`. Reusing a slot replaces that save. Changing the game name changes its save directory.

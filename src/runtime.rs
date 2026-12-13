@@ -5,7 +5,12 @@
 //! (facts, visible to every system until the end of the next frame) and [`Request`]s
 //! (asks addressed to a later system in the same frame, dropped if nobody handles them).
 
-use std::collections::HashSet;
+use crate::scene::Transform;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::PathBuf,
+};
 
 use glam::{Vec2, Vec3};
 use serde_json::Value;
@@ -102,6 +107,8 @@ pub enum Event {
     reason = "exchanged by scripting, physics, audio and animation systems"
 )]
 pub enum Request {
+    SaveGame(String),
+    LoadGame(String),
     ApplyImpulse {
         entity: u32,
         impulse: Vec3,
@@ -171,12 +178,25 @@ pub trait System {
     /// Build internal state from the scene when Play starts.
     fn start(&mut self, frame: &mut Frame<'_>) -> Result<(), String>;
     fn update(&mut self, frame: &mut Frame<'_>);
+    /// Paired systems expose their physics instance without replacing other systems.
+    fn physics(&mut self) -> Option<&mut crate::physics::Physics> {
+        None
+    }
+    fn save_variables(&self) -> Result<Option<Variables>, String> {
+        Ok(None)
+    }
+    fn load_variables(&mut self, _state: &Variables) -> Result<(), String> {
+        Ok(())
+    }
     /// Release play-time state. The scene is restored by the runtime afterwards.
     fn stop(&mut self) {}
 }
 
 #[derive(Default)]
 pub struct Runtime {
+    game_name: String,
+    save_dir: Option<PathBuf>,
+    pending: Option<Request>,
     state: PlayState,
     snapshot: Option<Scene>,
     systems: Vec<Box<dyn System>>,
@@ -215,6 +235,7 @@ impl Runtime {
         if self.is_running() {
             return Ok(());
         }
+        self.pending = None;
         self.snapshot = Some(world.scene.clone());
         self.time = 0.0;
         self.events.clear();
@@ -245,6 +266,7 @@ impl Runtime {
             }
         }
         self.state = PlayState::Playing;
+        self.finish_frame(world.scene, world.geometry, world.camera);
         Ok(())
     }
 
@@ -272,6 +294,7 @@ impl Runtime {
         for system in &mut self.systems {
             system.stop();
         }
+        self.pending = None;
         self.state = PlayState::Editing;
         self.events.clear();
         self.requests.clear();
@@ -328,14 +351,344 @@ impl Runtime {
             };
             performance::record(stage, elapsed);
         }
+        self.finish_frame(world.scene, world.geometry, world.camera);
     }
 }
 
+/// Script fields are tagged so vectors, arrays and characters survive JSON.
+#[derive(Serialize, Deserialize)]
+pub enum Field {
+    Scalar(Value),
+    Vector(Vec3),
+    Character(char),
+    Array(Vec<Field>),
+    Map(BTreeMap<String, Field>),
+}
+#[derive(Default, Serialize, Deserialize)]
+pub struct Variables {
+    pub scripts: BTreeMap<u32, Field>,
+    pub payload: BTreeMap<String, Value>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Save {
+    version: u32,
+    scene: String,
+    time: f64,
+    transforms: BTreeMap<u32, Transform>,
+    variables: Variables,
+    physics: Option<crate::physics::PhysicsSnapshot>,
+}
+
+const SAVE_VERSION: u32 = 2;
+
+pub fn validate_slot(slot: &str) -> Result<(), String> {
+    if !crate::export::safe_name(slot) || slot.len() > 64 || slot.contains(' ') {
+        return Err("Invalid save slot".into());
+    }
+    Ok(())
+}
+impl Runtime {
+    #[cfg(test)]
+    pub(crate) fn set_test_save_dir(&mut self, dir: PathBuf) {
+        self.save_dir = Some(dir);
+    }
+    pub fn set_game_name(&mut self, name: &str) {
+        self.game_name = name.to_owned();
+    }
+    /// A request is serviced at the end of the next playing frame.
+    pub fn save_game(&mut self, slot: &str) -> Result<(), String> {
+        self.queue(slot, false)
+    }
+    pub fn load_game(&mut self, slot: &str) -> Result<(), String> {
+        self.queue(slot, true)
+    }
+    fn queue(&mut self, slot: &str, load: bool) -> Result<(), String> {
+        validate_slot(slot)?;
+        if !self.is_running() {
+            return Err("Play is required".into());
+        }
+        if self.pending.is_some() {
+            return Err("A save or load is already pending".into());
+        }
+        self.pending = Some(if load {
+            Request::LoadGame(slot.into())
+        } else {
+            Request::SaveGame(slot.into())
+        });
+        Ok(())
+    }
+    fn slot(&self, slot: &str) -> crate::export::Result<PathBuf> {
+        validate_slot(slot)?;
+        let root = if let Some(dir) = &self.save_dir {
+            dir.clone()
+        } else {
+            let mut base = std::env::var_os("APPDATA")
+                .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+                .ok_or("Missing config directory")?;
+            let name = if self.game_name.is_empty() {
+                "Framework3D"
+            } else {
+                &self.game_name
+            };
+            if !crate::export::safe_name(name) {
+                return Err("Invalid game name".into());
+            }
+            for part in [name, "saves"] {
+                base.push(part);
+                if base.symlink_metadata().is_ok() && crate::ai::security::is_link(&base) {
+                    return Err("Linked save directory".into());
+                }
+            }
+            base
+        };
+        std::fs::create_dir_all(&root)?;
+        let path = root.join(format!("{slot}.json"));
+        if path.symlink_metadata().is_ok() && crate::ai::security::is_link(&path) {
+            return Err("Linked save slot".into());
+        }
+        Ok(path)
+    }
+    fn finish_frame(&mut self, scene: &mut Scene, geometry: &Geometry, camera: &mut Camera) {
+        let requests = std::mem::take(&mut self.requests);
+        for request in &requests {
+            let queued = match request {
+                Request::SaveGame(s) => self.save_game(s),
+                Request::LoadGame(s) => self.load_game(s),
+                _ => continue,
+            };
+            if let Err(e) = queued {
+                self.log.push(e)
+            }
+        }
+        self.requests = requests;
+        if let Err(e) = self.apply_pending_game(scene, geometry, camera) {
+            self.log.push(format!("Save/load error: {e}"))
+        }
+    }
+
+    /// AI handlers run between frames and can report I/O errors synchronously.
+    pub(crate) fn apply_pending_game(
+        &mut self,
+        scene: &mut Scene,
+        geometry: &Geometry,
+        camera: &mut Camera,
+    ) -> crate::export::Result<()> {
+        match self.pending.take() {
+            Some(Request::SaveGame(slot)) => self.write_save(&slot, scene),
+            Some(Request::LoadGame(slot)) => self.read_save(&slot, scene, geometry, camera),
+            _ => Ok(()),
+        }
+    }
+    fn write_save(&mut self, slot: &str, scene: &Scene) -> crate::export::Result<()> {
+        let path = self.slot(slot)?;
+        let mut variables = Variables::default();
+        for system in &self.systems {
+            if let Some(v) = system.save_variables()? {
+                variables = v;
+            }
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        let data = Save {
+            version: SAVE_VERSION,
+            scene: scene.name.clone(),
+            time: self.time,
+            transforms: scene.entities.iter().map(|e| (e.id, e.transform)).collect(),
+            variables,
+            physics: self
+                .systems
+                .iter_mut()
+                .find_map(|s| s.physics())
+                .and_then(|p| p.snapshot()),
+        };
+        {
+            use std::io::{BufWriter, Write};
+            let mut writer = BufWriter::new(&mut tmp);
+            serde_json::to_writer(&mut writer, &data)?;
+            writer.flush()?;
+        }
+        tmp.as_file().sync_all()?;
+        tmp.persist(path)?;
+        Ok(())
+    }
+    fn read_save(
+        &mut self,
+        slot: &str,
+        scene: &mut Scene,
+        geometry: &Geometry,
+        camera: &mut Camera,
+    ) -> crate::export::Result<()> {
+        let data: Save = serde_json::from_slice(&std::fs::read(self.slot(slot)?)?)?;
+        if data.version != SAVE_VERSION || data.scene != scene.name {
+            return Err("Incompatible save".into());
+        }
+        if data.physics.is_some() != self.systems.iter_mut().any(|s| s.physics().is_some()) {
+            return Err("Incompatible physics configuration".into());
+        }
+        if let Some(snapshot) = &data.physics {
+            snapshot.validate()?;
+        }
+        for system in &mut self.systems {
+            system.load_variables(&data.variables)?;
+        }
+        for e in &mut scene.entities {
+            if let Some(t) = data.transforms.get(&e.id) {
+                e.transform = *t;
+            }
+        }
+        if let Some(snapshot) = &data.physics
+            && let Some(p) = self.systems.iter_mut().find_map(|s| s.physics())
+        {
+            p.restore(snapshot, scene, geometry, camera, &mut self.log);
+        }
+        self.time = data.time;
+        self.events.clear();
+        self.stale = 0;
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use super::*;
+
+    #[test]
+    fn slots_cannot_escape() {
+        for name in [
+            "",
+            "..",
+            "../slot",
+            "a\\b",
+            "C:evil",
+            "slot.json",
+            "CON",
+            "NUL",
+            "lpt1",
+            " bad",
+            "a/b",
+        ] {
+            assert!(validate_slot(name).is_err(), "{name}");
+        }
+        assert!(validate_slot("save_01-A").is_ok());
+    }
+    #[test]
+    fn character_motion_continues_across_play_sessions() -> crate::export::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut scene = Scene::demo();
+        scene.entities.truncate(1);
+        let e = &mut scene.entities[0];
+        e.parent = None;
+        e.mesh = None;
+        e.transform = Transform::default();
+        e.components.insert(
+            "character_controller".into(),
+            serde_json::json!({"camera":"first_person"}),
+        );
+        let geometry = Geometry::new();
+        let mut input = Input::default();
+        input.held.insert("w".into());
+        input.mouse_buttons[1] = true;
+        input.mouse_delta = Vec2::new(7., -4.);
+        let tick = |rt: &mut Runtime, scene: &mut Scene| {
+            rt.update(
+                World {
+                    scene,
+                    geometry: &geometry,
+                    assets: &[],
+                    camera: &mut Camera::default(),
+                    input: &input,
+                },
+                0.05,
+            );
+            scene.entities[0].transform
+        };
+        let start = |scene: &mut Scene| -> Result<Runtime, String> {
+            let mut rt = Runtime {
+                save_dir: Some(dir.path().into()),
+                ..Default::default()
+            };
+            rt.register(Box::new((
+                crate::physics::Physics::default(),
+                crate::animation::system::Animation::default(),
+            )));
+            run(&mut rt, scene, None)?;
+            Ok(rt)
+        };
+        let mut rt = start(&mut scene)?;
+        tick(&mut rt, &mut scene);
+        rt.save_game("hero")?;
+        let saved = tick(&mut rt, &mut scene);
+        let next = tick(&mut rt, &mut scene);
+        assert_ne!(saved, next);
+        rt.stop(&mut scene);
+        let mut fresh = start(&mut scene)?;
+        fresh.load_game("hero")?;
+        assert_eq!(tick(&mut fresh, &mut scene), saved);
+        assert_eq!(tick(&mut fresh, &mut scene), next);
+        Ok(())
+    }
+
+    #[test]
+    fn restores_motion_script_fields_and_payload() -> crate::export::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = crate::scripting::ScriptRoot::new(dir.path().into());
+        let (events, scripts) = crate::scripting::systems(&root);
+        let mut runtime = Runtime {
+            save_dir: Some(dir.path().into()),
+            ..Default::default()
+        };
+        runtime.register(Box::new(events));
+        runtime.register(Box::new(scripts));
+        runtime.register(Box::new(crate::physics::Physics::default()));
+        let mut scene = Scene::demo();
+        scene.entities.truncate(1);
+        let e = &mut scene.entities[0];
+        e.parent = None;
+        e.mesh = Some(crate::geometry::MeshKind::Cube);
+        e.transform = Transform::default();
+        e.components
+            .insert("rigidbody".into(), serde_json::json!({"mass":1.0}));
+        e.components
+            .insert("collider".into(), serde_json::json!({"shape":"box"}));
+        e.components.insert("script".into(),serde_json::json!({"source":r#"
+            fn start(){this.count=0; this.dir=vec3(1,2,3);}
+            fn update(dt){
+                this.count+=1;
+                if this.count==2{set_save_payload(#{score:42});save_game("slot");}
+                if this.count==3{log(`score ${save_payload().score} count ${this.count} dir ${this.dir.x}`);set_save_payload(#{score:0});}
+                if this.count==4{load_game("slot");}
+            }"#}));
+        run(&mut runtime, &mut scene, None)?;
+        let tick = |rt: &mut Runtime, scene: &mut Scene| {
+            run(rt, scene, Some(0.05)).unwrap();
+            scene.entities[0].transform
+        };
+        tick(&mut runtime, &mut scene);
+        let saved = tick(&mut runtime, &mut scene);
+        assert!(
+            dir.path().join("slot.json").is_file(),
+            "{:?}",
+            runtime.take_log()
+        );
+        let next = tick(&mut runtime, &mut scene);
+        assert!(next.position.y < saved.position.y);
+        assert_eq!(tick(&mut runtime, &mut scene), saved);
+        assert_eq!(tick(&mut runtime, &mut scene), next);
+        let log = runtime.take_log();
+        assert_eq!(
+            log.iter()
+                .filter(|l| l.contains("score 42 count 3 dir 1"))
+                .count(),
+            2,
+            "{log:?}"
+        );
+        runtime.stop(&mut scene);
+        assert_eq!(scene.entities[0].transform, Transform::default());
+        Ok(())
+    }
 
     /// Moves the first entity up and records what it saw.
     struct Lift {
