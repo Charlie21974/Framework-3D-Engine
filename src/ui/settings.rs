@@ -36,6 +36,7 @@ fn changed(a: &Settings, b: &Settings) -> bool {
 /// Renderer settings, shared by Project Settings and the toolbar Graphics menu.
 pub fn graphics_ui(ui: &mut Ui, graphics: &mut Settings, metrics: &Metrics<'_>) {
     crate::graphics::settings_ui(ui, graphics, metrics.gpu_ms.is_some());
+    super::preferences::vsync_ui(ui);
     let stats = metrics.rendering;
     let [width, height] = stats.size;
     ui.add_space(theme::SPACE_XS);

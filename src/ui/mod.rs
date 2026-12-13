@@ -12,6 +12,7 @@ pub mod icons;
 pub mod inspect;
 pub mod outliner;
 pub mod palette;
+pub mod preferences;
 pub mod profiler;
 pub mod settings;
 pub mod theme;

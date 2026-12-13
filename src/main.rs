@@ -117,6 +117,11 @@ struct FrameworkEngine {
     terrain_tool: TerrainTool,
     terrain_sync: TerrainSync,
     stroke: Option<&'static str>,
+    /// Right button held with WASD: fly the editor camera (see `navigate`).
+    flying: bool,
+    /// Right button held on the viewport: WASD belongs to the camera, not the shortcuts.
+    looking: bool,
+    fly_speed: f32,
     terrain_visible: bool,
     grass_tier: Option<u8>,
     no_grass: bool,
@@ -199,6 +204,9 @@ impl FrameworkEngine {
             terrain_tool: TerrainTool::default(),
             terrain_sync: TerrainSync::default(),
             stroke: None,
+            flying: false,
+            looking: false,
+            fly_speed: 8.0,
             terrain_visible: false,
             grass_tier: launch.grass_tier,
             no_grass: launch.no_grass,
@@ -1178,7 +1186,38 @@ impl FrameworkEngine {
         if consumed {
             return;
         }
-        if response.dragged_by(PointerButton::Secondary) {
+        // Hold the right button: drag orbits; WASD (Q/E down/up, Shift faster) switches to fly
+        // mode for the rest of the hold, where the mouse looks around the eye and the wheel
+        // sets the fly speed. Characters own WASD while playing.
+        let held = ctx.input(|i| i.pointer.secondary_down())
+            && (self.looking || response.is_pointer_button_down_on())
+            && self.runtime.state() != runtime::PlayState::Playing;
+        let keys = ctx.input(|i| {
+            let axis = |plus: egui::Key, minus: egui::Key| {
+                f32::from(u8::from(i.key_down(plus))) - f32::from(u8::from(i.key_down(minus)))
+            };
+            (
+                Vec3::new(
+                    axis(egui::Key::D, egui::Key::A),
+                    axis(egui::Key::E, egui::Key::Q),
+                    axis(egui::Key::W, egui::Key::S),
+                ),
+                i.modifiers.shift,
+                i.stable_dt.min(0.1),
+            )
+        });
+        self.looking = held;
+        self.flying = held && (self.flying || keys.0 != Vec3::ZERO);
+        if self.flying {
+            let delta = ctx.input(|i| i.pointer.delta());
+            self.camera.look(Vec2::new(delta.x, delta.y));
+            let scroll = ctx.input(|i| i.smooth_scroll_delta.y);
+            self.fly_speed = (self.fly_speed * (scroll * 0.002).exp()).clamp(0.5, 500.0);
+            let boost = if keys.1 { 4.0 } else { 1.0 };
+            self.camera
+                .fly(keys.0.normalize_or_zero() * self.fly_speed * boost * keys.2);
+            ctx.request_repaint();
+        } else if response.dragged_by(PointerButton::Secondary) {
             let delta = response.drag_delta();
             self.camera.orbit(Vec2::new(delta.x, delta.y));
         }
@@ -1187,7 +1226,7 @@ impl FrameworkEngine {
             self.camera
                 .pan(Vec2::new(delta.x, delta.y), response.rect.height());
         }
-        if response.hovered() {
+        if response.hovered() && !self.flying {
             let scroll = ctx.input(|input| input.smooth_scroll_delta.y);
             self.camera.zoom(scroll);
         }
@@ -1286,7 +1325,7 @@ impl eframe::App for FrameworkEngine {
                 dirty: self.project.dirty,
                 importing: self.project.importing(),
                 // A terrain brush stroke in progress also silences shortcuts until it commits.
-                modal_open: self.project.pending.is_some() || self.stroke.is_some(),
+                modal_open: self.project.pending.is_some() || self.stroke.is_some() || self.looking,
                 graphics: &mut self.graphics,
                 has_environment,
                 camera: &self.camera,
@@ -1777,7 +1816,10 @@ fn main() -> eframe::Result {
             descriptor
         });
     }
-    if launch.benchmark {
+    // Benchmarks always run uncapped; otherwise the saved preference decides.
+    let vsync = !launch.benchmark && ui::preferences::Preferences::load().vsync;
+    ui::preferences::set_running_vsync(vsync);
+    if !vsync {
         options.wgpu_options.present_mode = wgpu::PresentMode::AutoNoVsync;
     }
     eframe::run_native(

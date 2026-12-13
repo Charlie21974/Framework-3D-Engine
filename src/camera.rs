@@ -64,6 +64,22 @@ impl Camera {
         self.pitch = (self.pitch + delta.y * 0.006).clamp(-1.48, 1.48);
     }
 
+    /// Fly-mode mouse look: turn around the eye instead of the pivot, keeping the pivot at the
+    /// same distance in front of the camera.
+    pub fn look(&mut self, delta: Vec2) {
+        let eye = self.eye();
+        self.orbit(delta);
+        self.target = eye - (self.eye() - self.target);
+    }
+
+    /// Fly-mode movement: `local` is (right, up, forward) in metres. Moves eye and pivot
+    /// together; up is world up so Q/E rise and sink regardless of pitch.
+    pub fn fly(&mut self, local: Vec3) {
+        let forward = (self.target - self.eye()).normalize_or_zero();
+        let right = forward.cross(Vec3::Y).normalize_or_zero();
+        self.target += right * local.x + Vec3::Y * local.y + forward * local.z;
+    }
+
     pub fn pan(&mut self, delta: Vec2, height: f32) {
         let forward = (self.target - self.eye()).normalize();
         let right = forward.cross(Vec3::Y).normalize();
@@ -105,6 +121,19 @@ mod tests {
         camera.zoom(150.0);
         let (origin, direction) = camera.ray(Vec2::splat(0.5), 1.63);
         assert!(direction.dot((camera.target - origin).normalize()) > 0.99999);
+    }
+
+    #[test]
+    fn fly_look_keeps_the_eye_and_fly_moves_along_the_view() {
+        let mut camera = Camera::default();
+        let eye = camera.eye();
+        camera.look(Vec2::new(80.0, -25.0));
+        assert!(camera.eye().distance(eye) < 1e-4);
+        let forward = (camera.target - camera.eye()).normalize();
+        camera.fly(Vec3::new(0.0, 0.0, 2.0));
+        assert!((camera.eye() - (eye + forward * 2.0)).length() < 1e-4);
+        camera.fly(Vec3::new(0.0, 1.5, 0.0));
+        assert!((camera.eye().y - (eye + forward * 2.0).y - 1.5).abs() < 1e-4);
     }
 
     #[test]

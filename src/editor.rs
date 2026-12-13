@@ -124,7 +124,8 @@ pub struct Tools<'a> {
     pub assets: &'a [Asset],
     pub dirty: bool,
     pub importing: bool,
-    /// A confirmation dialog is open or a terrain brush stroke is in progress: shortcuts and the
+    /// A confirmation dialog is open, a terrain brush stroke is in progress or the right button is
+    /// held on the viewport (camera fly keys): shortcuts and the
     /// palette stay quiet.
     pub modal_open: bool,
     pub graphics: &'a mut Settings,

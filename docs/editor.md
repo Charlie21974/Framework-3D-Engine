@@ -41,6 +41,14 @@ Menus, the palette and the keyboard share one command list, so the shortcuts bel
 
 Changes are saved to `<config>/Framework3D/keybindings.json` next to `layouts.json`, and `FRAMEWORK3D_CONFIG_DIR` overrides the directory. The file lists only the commands you changed, for example `{"version": 1, "bindings": {"edit.group": ["Ctrl+G"]}}`. An unreadable file is ignored with a console warning. Plain keys such as W, F and Delete do not fire while a text field has focus, and file shortcuts and the palette still do.
 
+## Viewport camera
+
+Drag with the right mouse button to orbit around the pivot, drag with the middle button to pan and scroll to zoom. Hold the right button and press **W A S D** to fly, with **Q** and **E** to sink and rise. Hold **Shift** to fly four times faster. While flying, the mouse looks around from the camera instead of orbiting, and the wheel sets the fly speed (0.5 to 500 m/s, starting at 8 m/s) instead of zooming. Shortcuts stay quiet while the right button is held over the viewport, so W and E do not switch gizmo modes. Flying is off in Play mode, where the character owns WASD.
+
+## VSync
+
+**Project Settings** and the toolbar **Graphics** menu have a **VSync** checkbox. Turn it off to present frames as soon as they are ready, which raises the frame rate but may tear. The windowing backend fixes VSync when the window is created, so the change applies on the next start and the panel says so until then. The choice is saved to `<config>/Framework3D/preferences.json`. Benchmarks always run without VSync.
+
 ## Editing and play
 
 Use **Edit → Undo** and **Redo** to step through edit commands. The toolbar's Play control starts simulation from the edit scene. Pause holds the current runtime state, Play resumes it, and Stop restores the edit scene.
