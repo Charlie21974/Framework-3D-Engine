@@ -14,7 +14,7 @@ use glam::{Vec2, Vec3};
 use super::theme;
 use crate::{
     assets::Asset,
-    library::{self, Entry, Kind, Query},
+    library::{self, CatalogKind, Entry, Query},
 };
 
 const THUMB: [usize; 2] = [128, 80];
@@ -171,15 +171,15 @@ impl ContentBrowser {
                 return;
             }
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.query.text)
                     .desired_width(170.0)
-                    .hint_text("Search name, tag, author"),
+                    .hint_text("Search name, tag, clip, author"),
             );
             let previous = self.query.kind;
             ui.selectable_value(&mut self.query.kind, None, "All");
-            for kind in Kind::ALL {
+            for kind in CatalogKind::ALL {
                 ui.selectable_value(&mut self.query.kind, Some(kind), kind.label());
             }
             if previous != self.query.kind {
@@ -228,12 +228,20 @@ impl ContentBrowser {
                     ))
                     .color(theme::TEXT_MUTED),
                 );
-                let (label, hint) = match entry.kind {
-                    Kind::Model => ("Place Model", "Add this model to the scene"),
-                    Kind::Material => {
+                let (label, hint) = match entry.catalog_kind {
+                    CatalogKind::Character => {
+                        ("Place Character", "Place the character mesh in the scene")
+                    }
+                    CatalogKind::Animation => {
+                        ui.label(format!("{} clips", entry.clips.len()))
+                            .on_hover_text(entry.clips.join("\n"));
+                        return;
+                    }
+                    CatalogKind::Model => ("Place Model", "Add this model to the scene"),
+                    CatalogKind::Material => {
                         ("Apply Material", "Apply to the selected unlocked mesh part")
                     }
-                    Kind::Hdri => ("Set HDR Sky", "Use this panorama as the scene's sky"),
+                    CatalogKind::Hdri => ("Set HDR Sky", "Use this panorama as the scene's sky"),
                 };
                 let button = ui.add_enabled(editable, egui::Button::new(label));
                 activate = button
@@ -270,7 +278,10 @@ impl ContentBrowser {
         else {
             return;
         };
-        let wanted = if entry.kind == Kind::Hdri {
+        if entry.catalog_kind == CatalogKind::Animation {
+            return;
+        }
+        let wanted = if entry.catalog_kind == CatalogKind::Hdri {
             library::DEFAULT_HDRI_RESOLUTION
         } else {
             library::DEFAULT_RESOLUTION
@@ -330,7 +341,7 @@ impl ContentBrowser {
                 painter.text(
                     image.center(),
                     Align2::CENTER_CENTER,
-                    entry.kind.label(),
+                    entry.catalog_kind.label(),
                     theme::small(),
                     theme::TEXT_FAINT,
                 );
@@ -596,6 +607,32 @@ mod tests {
         frame(ctx, browser, assets, editable, vec![press(false)]).0
     }
 
+    /// Generate offline previews from the same geometry and textures as the browser.
+    #[test]
+    #[ignore = "writes thumbnails for locally installed archive packs"]
+    fn render_pack_thumbnails() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/library");
+        let manifest =
+            serde_json::from_slice(&std::fs::read(root.join("library.json")).unwrap()).unwrap();
+        let lib = library::Library::from_manifest(&root, manifest).unwrap();
+        for entry in lib.entries().iter().filter(|e| e.archive.is_some()) {
+            let id = &entry.id;
+            let path = lib.path(entry.files["1k"].model.as_deref().unwrap());
+            let asset = crate::assets::import(&path, 1).unwrap_or_else(|e| panic!("{id}: {e}"));
+            let image = thumbnail(&asset);
+            assert!(image.pixels.iter().any(|&p| p != theme::PANEL), "{id}");
+            let bytes: Vec<_> = image.pixels.iter().flat_map(|p| p.to_array()).collect();
+            image::save_buffer(
+                root.join(format!("thumbs/{id}.png")),
+                &bytes,
+                THUMB[0] as u32,
+                THUMB[1] as u32,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+    }
+
     #[test]
     fn thumbnail_rasterizes_imported_triangles() {
         let asset = triangle_asset();
@@ -627,9 +664,9 @@ mod tests {
     fn library_actions_request_matching_entries() {
         let lib = library::installed_status().unwrap();
         for (kind, label, tier) in [
-            (Kind::Material, "Apply Material", "1k"),
-            (Kind::Model, "Place Model", "1k"),
-            (Kind::Hdri, "Set HDR Sky", "2k"),
+            (CatalogKind::Material, "Apply Material", "1k"),
+            (CatalogKind::Model, "Place Model", "1k"),
+            (CatalogKind::Hdri, "Set HDR Sky", "2k"),
         ] {
             let ctx = egui::Context::default();
             let mut browser = ContentBrowser::default();
@@ -643,8 +680,23 @@ mod tests {
                 .request
                 .take()
                 .unwrap_or_else(|| panic!("No request for {label}"));
-            assert_eq!(lib.entry(&id).unwrap().kind, kind);
+            assert_eq!(lib.entry(&id).unwrap().catalog_kind, kind);
             assert_eq!(resolution, tier);
+        }
+    }
+
+    #[test]
+    fn clip_libraries_never_request_model_placement() {
+        let lib = library::installed_status().unwrap();
+        let mut browser = ContentBrowser::default();
+        for entry in lib
+            .entries()
+            .iter()
+            .filter(|e| e.catalog_kind == CatalogKind::Animation)
+        {
+            browser.library_selected = Some(entry.id.clone());
+            browser.request_selected(lib);
+            assert!(browser.request.is_none());
         }
     }
 
@@ -653,7 +705,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut browser = ContentBrowser::default();
         browser.show_library();
-        browser.query.kind = Some(Kind::Model);
+        browser.query.kind = Some(CatalogKind::Model);
         frame(&ctx, &mut browser, &[], false, Vec::new());
         let (_, output) = frame(&ctx, &mut browser, &[], false, Vec::new());
         let pos = find_text(&output, "Place Model").expect("button is drawn, disabled");

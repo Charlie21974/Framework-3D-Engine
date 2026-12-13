@@ -1,5 +1,5 @@
-//! The Framework Asset Library: a built-in collection of CC0 materials, models
-//! and HDR environments under `assets/library`, described by
+//! The Framework Asset Library: a built-in collection of CC0 materials, models,
+//! characters, animation libraries and HDR environments under `assets/library`, described by
 //! `assets/library/library.json` (see `assets/library/README.md`).
 //!
 //! # API for the editor and the AI tool layer
@@ -9,7 +9,7 @@
 //!   or one of its ancestors), opened and validated once. [`Library::open`]
 //!   opens any other library root.
 //! - [`Library::search`] filters with a [`Query`]: free text (every word must
-//!   match the id, name, category, tags or authors; results are ranked), kind,
+//!   match the id, name, category, tags, clips or authors; results are ranked), kind,
 //!   category prefix (`"Nature"` matches `"Nature/Rock"`), required tags and a
 //!   result limit. [`Library::categories`] lists category paths with counts.
 //! - [`Library::entry`] looks up one asset by id (case-insensitive).
@@ -73,8 +73,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 3] = [Self::Material, Self::Model, Self::Hdri];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Material => "Material",
@@ -142,12 +140,79 @@ pub struct Manifest {
     pub assets: Vec<Entry>,
 }
 
-/// One library asset as described by `library.json`.
+/// Browser filters distinguish the three kinds of glTF payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CatalogKind {
+    Material,
+    Model,
+    Hdri,
+    Character,
+    Animation,
+}
+
+impl CatalogKind {
+    pub const ALL: [Self; 5] = [
+        Self::Material,
+        Self::Model,
+        Self::Hdri,
+        Self::Character,
+        Self::Animation,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Character => "Character",
+            Self::Animation => "Animation",
+            other => other.payload().label(),
+        }
+    }
+
+    fn payload(self) -> Kind {
+        match self {
+            Self::Material => Kind::Material,
+            Self::Hdri => Kind::Hdri,
+            Self::Model | Self::Character | Self::Animation => Kind::Model,
+        }
+    }
+}
+
+/// Keep scene dispatch based on the payload while preserving the catalog kind.
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(from = "CatalogEntry")]
 pub struct Entry {
+    #[serde(skip)]
+    pub kind: Kind,
+    #[serde(flatten)]
+    data: CatalogEntry,
+}
+
+impl From<CatalogEntry> for Entry {
+    fn from(data: CatalogEntry) -> Self {
+        Self {
+            kind: data.catalog_kind.payload(),
+            data,
+        }
+    }
+}
+
+impl std::ops::Deref for Entry {
+    type Target = CatalogEntry;
+    fn deref(&self) -> &Self::Target {
+        &self.data
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CatalogEntry {
     pub id: String,
     pub name: String,
-    pub kind: Kind,
+    #[serde(rename = "kind")]
+    pub catalog_kind: CatalogKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<ArchiveSource>,
     /// Slash-separated browser path, e.g. `"Nature/Rock"`.
     pub category: String,
     #[serde(default)]
@@ -171,6 +236,14 @@ pub struct Entry {
     /// Estimated sun for HDR environments with a dominant sun.
     #[serde(default)]
     pub sun: Option<SunEstimate>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ArchiveSource {
+    pub name: String,
+    pub sha256: String,
+    /// Library-relative destination to exact zip member.
+    pub members: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -260,9 +333,9 @@ impl LoadOptions {
 /// A search request. Empty fields do not filter.
 #[derive(Clone, Debug, Default)]
 pub struct Query {
-    /// Words that must all match the id, name, category, tags or authors.
+    /// Words that must all match the id, name, category, tags, clips or authors.
     pub text: String,
-    pub kind: Option<Kind>,
+    pub kind: Option<CatalogKind>,
     /// Category or category prefix, e.g. `"Nature"` or `"Nature/Rock"`.
     pub category: Option<String>,
     /// Tags that must all be present (case-insensitive).
@@ -308,14 +381,27 @@ pub struct Library {
 }
 
 impl Library {
-    /// Open and validate `root/library.json`. Every referenced file must exist.
+    /// Uninstalled local packs are optional. A missing preview uses the tile fallback.
     pub fn open(root: &Path) -> Result<Self> {
         let path = root.join(MANIFEST_FILE);
         let text = fs::read_to_string(&path)
             .map_err(|error| invalid(format!("Could not read {}: {error}", path.display())))?;
         let manifest: Manifest = serde_json::from_str(&text)
             .map_err(|error| invalid(format!("{} is malformed: {error}", path.display())))?;
-        let library = Self::from_manifest(root, manifest)?;
+        let mut library = Self::from_manifest(root, manifest)?;
+        library.manifest.assets.retain(|entry| {
+            entry.archive.is_none()
+                || entry.files.values().any(|files| {
+                    files
+                        .model
+                        .as_ref()
+                        .is_some_and(|path| root.join(path).is_file())
+                })
+        });
+        library.index.clear();
+        for (index, entry) in library.manifest.assets.iter().enumerate() {
+            library.index.insert(entry.id.to_ascii_lowercase(), index);
+        }
         library.check_files()?;
         Ok(library)
     }
@@ -352,7 +438,7 @@ impl Library {
 
     fn check_files(&self) -> Result<()> {
         for entry in &self.manifest.assets {
-            for relative in entry_paths(entry) {
+            for relative in payload_paths(entry) {
                 if !self.root.join(relative).is_file() {
                     return Err(invalid(format!(
                         "Library asset '{}' is missing {relative}",
@@ -415,7 +501,7 @@ impl Library {
             .manifest
             .assets
             .iter()
-            .filter(|entry| query.kind.is_none_or(|kind| entry.kind == kind))
+            .filter(|entry| query.kind.is_none_or(|kind| entry.catalog_kind == kind))
             .filter(|entry| {
                 category.as_deref().is_none_or(|category| {
                     let own = entry.category.to_lowercase();
@@ -441,10 +527,10 @@ impl Library {
     }
 
     /// Category paths with their asset counts, sorted.
-    pub fn categories(&self, kind: Option<Kind>) -> BTreeMap<String, usize> {
+    pub fn categories(&self, kind: Option<CatalogKind>) -> BTreeMap<String, usize> {
         let mut categories = BTreeMap::new();
         for entry in &self.manifest.assets {
-            if kind.is_none_or(|kind| entry.kind == kind) {
+            if kind.is_none_or(|kind| entry.catalog_kind == kind) {
                 *categories.entry(entry.category.clone()).or_insert(0) += 1;
             }
         }
@@ -704,7 +790,7 @@ fn validate_entry(entry: &Entry) -> Result<()> {
             )));
         }
     }
-    for path in entry_paths(entry) {
+    for path in payload_paths(entry).chain(entry.preview.as_deref()) {
         if !safe_relative(path) {
             return Err(invalid(format!(
                 "Library asset '{}' references an unsafe path '{path}'",
@@ -715,12 +801,11 @@ fn validate_entry(entry: &Entry) -> Result<()> {
     Ok(())
 }
 
-fn entry_paths(entry: &Entry) -> impl Iterator<Item = &str> {
+fn payload_paths(entry: &Entry) -> impl Iterator<Item = &str> {
     entry
-        .preview
-        .as_deref()
-        .into_iter()
-        .chain(entry.files.values().flat_map(|files| {
+        .files
+        .values()
+        .flat_map(|files| {
             files
                 .maps
                 .values()
@@ -728,7 +813,13 @@ fn entry_paths(entry: &Entry) -> impl Iterator<Item = &str> {
                 .chain(files.model.as_deref())
                 .chain(files.hdri.as_deref())
                 .chain(files.textures.iter().map(String::as_str))
-        }))
+        })
+        .chain(
+            entry
+                .archive
+                .iter()
+                .flat_map(|archive| archive.members.keys().map(String::as_str)),
+        )
 }
 
 fn safe_relative(path: &str) -> bool {
@@ -778,7 +869,12 @@ fn score(entry: &Entry, words: &[String]) -> Option<u32> {
     let id = entry.id.to_lowercase();
     let name_words = tokens(&entry.name);
     let category_words = tokens(&entry.category);
-    let tag_words: Vec<String> = entry.tags.iter().flat_map(|tag| tokens(tag)).collect();
+    let tag_words: Vec<String> = entry
+        .tags
+        .iter()
+        .chain(&entry.clips)
+        .flat_map(|tag| tokens(tag))
+        .collect();
     let author_words: Vec<String> = entry
         .authors
         .iter()
@@ -1848,7 +1944,7 @@ mod tests {
                 "1k": { "maps": { "albedo": format!("materials/{id}/{id}_diff_1k.png") } },
                 "2k": { "maps": { "albedo": format!("materials/{id}/{id}_diff_2k.png") } },
             }),
-            "model" => {
+            "model" | "character" | "animation" => {
                 serde_json::json!({ "1k": { "model": format!("models/{id}/{id}_1k.gltf") } })
             }
             _ => serde_json::json!({
@@ -1904,7 +2000,7 @@ mod tests {
         assert_eq!(
             ids(Query {
                 text: "moss".into(),
-                kind: Some(Kind::Material),
+                kind: Some(CatalogKind::Material),
                 ..Query::default()
             }),
             ["mossy_rock"]
@@ -1954,7 +2050,10 @@ mod tests {
             .len(),
             5
         );
-        assert_eq!(library.categories(Some(Kind::Material))["Nature/Rock"], 2);
+        assert_eq!(
+            library.categories(Some(CatalogKind::Material))["Nature/Rock"],
+            2
+        );
         assert_eq!(library.entry("MOSSY_ROCK").unwrap().id, "mossy_rock");
     }
 
@@ -1985,6 +2084,102 @@ mod tests {
                 .unwrap()
                 .ends_with("thumbs/misty_pines.png")
         );
+    }
+
+    #[test]
+    fn loads_legacy_models_and_filters_rigs_and_clips() {
+        let mut clips = entry("ual", "animation", "Animations", &[]);
+        clips["clips"] = serde_json::json!(["Walk_Forward"]);
+        let lib = Library::from_manifest(
+            Path::new("lib"),
+            manifest(serde_json::json!([
+                entry("oak", "model", "Trees", &[]),
+                entry("rig", "character", "Characters", &[]),
+                clips,
+            ])),
+        )
+        .unwrap();
+        for (kind, id) in [
+            (CatalogKind::Model, "oak"),
+            (CatalogKind::Character, "rig"),
+            (CatalogKind::Animation, "ual"),
+        ] {
+            let hits = lib.search(&Query {
+                kind: Some(kind),
+                ..Default::default()
+            });
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].id, id);
+            assert_eq!(hits[0].kind, Kind::Model);
+        }
+        assert_eq!(
+            lib.search(&Query {
+                text: "walk".into(),
+                ..Default::default()
+            })[0]
+                .clips,
+            ["Walk_Forward"]
+        );
+    }
+
+    #[test]
+    fn uninstalled_local_pack_does_not_hide_existing_models() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut rig = entry("rig", "character", "Characters", &[]);
+        rig["archive"] = serde_json::json!({"name":"pack.zip", "sha256":"abc", "members":{}});
+        let data = manifest(serde_json::json!([
+            rig,
+            entry("oak", "model", "Trees", &[])
+        ]));
+        fs::write(
+            root.path().join(MANIFEST_FILE),
+            serde_json::to_string(&data)?,
+        )?;
+        fs::create_dir_all(root.path().join("models/oak"))?;
+        fs::write(root.path().join("models/oak/oak_1k.gltf"), "")?;
+        let lib = Library::open(root.path())?;
+        assert!(lib.entry("rig").is_none());
+        assert_eq!(lib.entry("oak").unwrap().id, "oak");
+        Ok(())
+    }
+
+    #[test]
+    fn missing_preview_is_optional_but_model_is_required() {
+        let root = tempfile::tempdir().unwrap();
+        let mut model = entry("oak", "model", "Trees", &[]);
+        model["preview"] = serde_json::json!("thumbs/oak.png");
+        let lib =
+            Library::from_manifest(root.path(), manifest(serde_json::json!([model]))).unwrap();
+        assert!(lib.check_files().is_err());
+        let path = root.path().join("models/oak/oak_1k.gltf");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+        lib.check_files().unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn archive_member_guard_rejects_traversal_and_executables() {
+        let status = std::process::Command::new("pwsh")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args([
+                "-NoProfile",
+                "-Command",
+                r#"
+                . ./tools/fetch_library.ps1
+                Assert-ArchiveMember 'Pack[Standard]/A B/mesh.gltf'
+                foreach ($path in '../bad.bin','a/../bad.png','a\..\bad.jpg','/bad.glb',
+                    'C:\bad.bin','\\host\file.png','run.ps1','run.exe','foo.bin:evil.txt') {
+                    try { Assert-ArchiveMember $path } catch { continue }
+                    throw "Accepted unsafe path $path"
+                }
+                # The final expected rejection leaves $? false in pwsh -Command.
+                exit 0
+            "#,
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]
@@ -2147,6 +2342,10 @@ mod tests {
                     };
                     assert_eq!(same_role(classified.slot), same_role(slot), "{path}");
                     checked += 1;
+                }
+                // Local packs use glTF material bindings and arbitrary atlas names.
+                if entry.archive.is_some() {
+                    continue;
                 }
                 for texture in &files.textures {
                     let name = Path::new(texture).file_name().unwrap().to_str().unwrap();
