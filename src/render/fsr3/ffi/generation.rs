@@ -1,4 +1,4 @@
-//! SDK 1.1.4 ffx_api/ffx_framegeneration.h and vk/ffx_api_vk.h.
+//! SDK 2.4.0 ffx_api/ffx_framegeneration.h and vk/ffx_api_vk.h.
 //! The swapchain is an opaque SDK handle, never passed to Vulkan WSI.
 use super::super::GenerationInputs;
 use super::*;
@@ -78,17 +78,13 @@ struct Prepare {
     jitter: [f32; 2],
     scale: [f32; 2],
     ms: f32,
-    unused_reset: bool,
+    reset: bool,
     near: f32,
     far: f32,
     fov: f32,
     meters: f32,
     depth: Resource,
     motion: Resource,
-}
-#[repr(C)]
-struct Camera {
-    header: Header,
     position: [f32; 3],
     up: [f32; 3],
     right: [f32; 3],
@@ -155,6 +151,63 @@ pub(crate) struct Generation {
     pub(crate) ui: wgpu::Texture,
 }
 
+fn create_effect(
+    api: &Api,
+    backend: &mut CreateBackendVk,
+    id: u64,
+    size: [u32; 2],
+    format: u32,
+) -> Result<RawContext, String> {
+    let mut pin = Override::new(id, backend);
+    let mut version = ApiVersion::chain(0x2000e, (4 << 22) | 2, &mut pin);
+    let mut effect = CreateEffect {
+        header: Header::new(0x20001),
+        flags: 0,
+        display: size.into(),
+        max_render: size.into(),
+        format,
+    };
+    effect.header.next = &mut version.header;
+    let mut raw = null_mut();
+    // SAFETY: all chained descriptors live through the synchronous create.
+    check(
+        unsafe { (api.create)(&mut raw, &mut effect.header, null()) },
+        "create effect",
+    )?;
+    if raw.is_null() {
+        return Err("Null FFX effect".into());
+    }
+    Ok(raw)
+}
+
+// The editor has no replacement swapchain. Verify the effect context and
+// require a corresponding swapchain provider before offering a game mode.
+pub(crate) fn probe(api: &Api, device: &wgpu::Device) -> Result<[bool; 2], String> {
+    let effects = api.providers(device, 0x20001)?;
+    let chains = api.providers(device, 0x40001)?;
+    let mut backend = CreateBackendVk::new(device)?;
+    let mut available = [false; 2];
+    for ml in [false, true] {
+        if let (Ok((id, name)), Ok(_)) = (
+            super::super::provider(&effects, ml),
+            super::super::provider(&chains, ml),
+        ) {
+            match create_effect(api, &mut backend, id, [1280, 720], 14) {
+                Ok(mut effect) => {
+                    // SAFETY: the probe has never been submitted.
+                    unsafe {
+                        (api.destroy)(&mut effect, null());
+                    }
+                    eprintln!("FG available: {name}");
+                    available[ml as usize] = true;
+                }
+                Err(e) => eprintln!("{name} unavailable: {e}"),
+            }
+        }
+    }
+    Ok(available)
+}
+
 impl Generation {
     pub(crate) fn new(
         owner: &wgpu::Device,
@@ -164,7 +217,9 @@ impl Generation {
         if !crate::gpu::capabilities().frame_generation {
             return Err("FFX queues were not reserved".into());
         }
-        let (api, _) = Api::load(owner)?;
+        let api = Api::load(owner)?;
+        let effects = api.providers(owner, 0x20001)?;
+        let chains = api.providers(owner, 0x40001)?;
         // SAFETY: matching SDK export, kept loaded by api.
         let configure = *unsafe { api._library.get::<Configure>(b"ffxConfigure\0") }
             .map_err(|e| e.to_string())?;
@@ -227,24 +282,25 @@ impl Generation {
             physical_device: physical,
             get_device_proc_addr: device_proc_addr,
         };
-        let mut effect = CreateEffect {
-            header: Header::new(0x20001),
-            flags: 0,
-            display: size.into(),
-            max_render: size.into(),
-            format,
+        let ml = crate::gpu::capabilities().generation_mode == crate::export::FrameGeneration::Fsr4;
+        let mut select = |ml| {
+            let (id, name) = super::super::provider(&effects, ml)?;
+            let (chain, chain_name) = super::super::provider(&chains, ml)?;
+            fg.callback.effect = create_effect(&fg.api, &mut backend, id, size, format)?;
+            eprintln!("FFX frame generation {name}, swapchain {chain_name}");
+            Ok::<_, String>(chain)
         };
-        effect.header.next = &mut backend.header;
-        // SAFETY: all descriptor chains live through the synchronous calls. gpu::setup
-        // reserved indices 1..3 on wgpu's family, 0 stays on the game thread.
-        unsafe {
-            check(
-                (fg.api.create)(&mut fg.callback.effect, &mut effect.header, null()),
-                "create effect",
-            )?;
-            if fg.callback.effect.is_null() {
-                return Err("Null FFX effect".into());
+        let chain_id = match select(ml) {
+            Err(e) if ml => {
+                eprintln!("FSR 4 FG unavailable: {e}. Trying FSR 3.1");
+                select(false)?
             }
+            result => result?,
+        };
+        let mut pin = Override::new(chain_id, &mut backend);
+        let mut version = ApiVersion::chain(0x4000a, 4 << 22, &mut pin);
+        // SAFETY: all descriptors live through creation. gpu::setup reserved queues 1..3.
+        unsafe {
             let family = hal.queue_family_index();
             let queue = |index| QueueInfo {
                 queue: device.get_device_queue(family, index),
@@ -263,6 +319,7 @@ impl Generation {
                 present: queue(2),
                 acquire: queue(3),
             };
+            create.header.next = &mut version.header;
             check(
                 (fg.api.create)(&mut fg.chain, &mut create.header, null()),
                 "create replacement swapchain",
@@ -373,15 +430,12 @@ impl Generation {
         };
         let c = inputs.camera.ok_or("Invalid perspective camera")?;
         self.retained = Some((inputs.depth.clone(), inputs.velocity.clone()));
-        let mut camera = Camera {
-            header: Header::new(0x2000a),
+        let prep = Prepare {
+            header: Header::new(0x2000c),
             position: c.eye.to_array(),
-            up: c.up.to_array(),
-            right: c.forward.cross(c.up).to_array(),
-            forward: c.forward.to_array(),
-        };
-        let mut prep = Prepare {
-            header: Header::new(0x20004),
+            up: c.up.normalize().to_array(),
+            right: c.forward.cross(c.up).normalize().to_array(),
+            forward: c.forward.normalize().to_array(),
             id: self.id,
             flags: 0,
             command,
@@ -389,7 +443,7 @@ impl Generation {
             jitter: inputs.jitter.to_array(),
             scale: [1., 1.],
             ms,
-            unused_reset: false,
+            reset,
             near: c.near,
             far: c.far,
             fov: 2. * c.tan_half.y.atan(),
@@ -409,7 +463,6 @@ impl Generation {
             )
             .ok_or("Missing Vulkan velocity")?,
         };
-        prep.header.next = &mut camera.header;
         let mut effect = self.callback.effect;
         // SAFETY: record in the raw game-queue copy buffer after render.rs has submitted
         // the tracked layout transitions. FFX restores both input states.
@@ -485,7 +538,7 @@ impl Drop for Generation {
 
 #[cfg(all(test, target_pointer_width = "64"))]
 #[test]
-fn sdk_1_1_4_descriptor_layouts() {
+fn sdk_2_4_0_descriptor_layouts() {
     use std::mem::{offset_of, size_of};
     assert_eq!(size_of::<CreateChain>(), 248);
     assert_eq!(size_of::<Functions>(), 72);
@@ -493,9 +546,9 @@ fn sdk_1_1_4_descriptor_layouts() {
     assert_eq!(size_of::<ConfigureFrame>(), 144);
     assert_eq!(offset_of!(ConfigureFrame, id), 136);
     assert_eq!(size_of::<RegisterUi>(), 72);
-    assert_eq!(size_of::<Prepare>(), 184);
+    assert_eq!(size_of::<Prepare>(), 232);
     assert_eq!(offset_of!(Prepare, depth), 88);
-    assert_eq!(size_of::<Camera>(), 64);
+    assert_eq!(offset_of!(Prepare, position), 184);
     assert_eq!(size_of::<Generate>(), 312);
     assert_eq!(offset_of!(Generate, reset), 268);
 }

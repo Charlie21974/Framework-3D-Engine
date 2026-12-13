@@ -11,6 +11,32 @@ use std::{
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameGeneration {
+    #[default]
+    Off,
+    #[serde(rename = "fsr3.1")]
+    Fsr3,
+    Fsr4,
+}
+
+fn read_generation<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<FrameGeneration, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Setting {
+        Legacy(bool),
+        Mode(FrameGeneration),
+    }
+    Ok(match Setting::deserialize(d)? {
+        Setting::Legacy(true) => FrameGeneration::Fsr3,
+        Setting::Legacy(false) => FrameGeneration::Off,
+        Setting::Mode(mode) => mode,
+    })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct GameManifest {
     pub name: String,
@@ -18,8 +44,8 @@ pub struct GameManifest {
     pub window_size: [u32; 2],
     pub fullscreen: bool,
     pub graphics: Quality,
-    #[serde(default)]
-    pub frame_generation: bool,
+    #[serde(default, deserialize_with = "read_generation")]
+    pub frame_generation: FrameGeneration,
     #[serde(default)]
     pub latency: crate::latency::Settings,
     pub version: String,
@@ -534,10 +560,10 @@ fn package(req: &ExportRequest, progress: &dyn Fn(ExportProgress)) -> Result<Exp
         format!("{}.exe", game.name).into(),
         std::env::current_exe()?,
     );
-    // FSR 3.1 loads the FidelityFX library from beside the executable; MIT requires its notice.
     if let Some(library) = crate::render::fsr3::library_path() {
-        walk.files
-            .insert(crate::render::fsr3::LIBRARY.into(), library);
+        for name in crate::render::fsr3::LIBRARIES {
+            walk.files.insert(name.into(), library.with_file_name(name));
+        }
         let licence = PathBuf::from("licenses/FidelityFX-SDK.txt");
         let out = stage.path().join(&licence);
         fs::create_dir_all(out.parent().unwrap())?;
@@ -576,7 +602,7 @@ mod tests {
             start_scene: "demo.fw3d".into(),
             window_size: [640, 360],
             fullscreen: false,
-            frame_generation: false,
+            frame_generation: FrameGeneration::Off,
             latency: Default::default(),
             graphics: Quality::High,
             version: "1.0".into(),
@@ -586,17 +612,22 @@ mod tests {
     fn frame_generation_is_opt_in() {
         let mut json = serde_json::to_value(game()).unwrap();
         json.as_object_mut().unwrap().remove("frame_generation");
-        assert!(
-            !serde_json::from_value::<GameManifest>(json.clone())
-                .unwrap()
-                .frame_generation
-        );
-        json["frame_generation"] = true.into();
-        assert!(
+        let mode = |json: Value| {
             serde_json::from_value::<GameManifest>(json)
                 .unwrap()
                 .frame_generation
-        );
+        };
+        assert_eq!(mode(json.clone()), FrameGeneration::Off);
+        for (value, expected) in [
+            (json!(true), FrameGeneration::Fsr3),
+            (json!(false), FrameGeneration::Off),
+            (json!("fsr4"), FrameGeneration::Fsr4),
+            (json!("fsr3.1"), FrameGeneration::Fsr3),
+            (json!("off"), FrameGeneration::Off),
+        ] {
+            json["frame_generation"] = value;
+            assert_eq!(mode(json.clone()), expected);
+        }
     }
 
     #[test]

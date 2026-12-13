@@ -72,7 +72,7 @@ impl Reconstruction {
             && self
                 .fsr3
                 .as_mut()
-                .is_some_and(|fsr3| fsr3.ensure(device, output))
+                .is_some_and(|fsr3| fsr3.ensure(device, output, upscaler.ml()))
     }
 
     /// Capture and benchmark runs have no interactive settings menu.

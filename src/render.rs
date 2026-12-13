@@ -1012,6 +1012,20 @@ impl Renderer {
             .map_or((None, None), |timer| timer.begin_frame(&self.state.device));
         self.gpu_time = gpu_sample.or(self.gpu_time);
         self.gpu_sample = gpu_sample;
+        if self.capture_mode.is_some()
+            && let Some(sample) = gpu_sample
+            && std::env::var_os("FRAMEWORK_FSR_TIMINGS").is_some()
+            && let Some((label, pass)) = self
+                .gpu_passes()
+                .iter()
+                .find(|(name, _)| matches!(*name, "FSR 4" | "FSR 3.1"))
+        {
+            eprintln!(
+                "GPU ms {:.4} {label} {:.4}",
+                sample.as_secs_f64() * 1000.,
+                pass.as_secs_f64() * 1000.
+            );
+        }
         let temporal = self.temporal.enabled(settings.aa);
         let sample_count = if !temporal && settings.aa.msaa() && self.multisample.is_some() {
             4

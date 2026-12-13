@@ -164,7 +164,7 @@ pub struct Form {
     pub width: u32,
     pub height: u32,
     pub graphics: Quality,
-    pub frame_generation: bool,
+    pub frame_generation: crate::export::FrameGeneration,
     pub latency: crate::latency::Settings,
     /// Folder that will contain the game's output folder.
     pub parent: String,
@@ -181,7 +181,7 @@ impl Form {
             width: 1280,
             height: 720,
             graphics: Quality::High,
-            frame_generation: false,
+            frame_generation: crate::export::FrameGeneration::Off,
             latency: Default::default(),
             parent: String::new(),
         }
@@ -663,22 +663,34 @@ fn game_page(ui: &mut egui::Ui, session: &mut Session, input: &Input) {
             ui.end_row();
         });
     super::preferences::latency_ui(ui, &mut form.latency);
-    use crate::render::fsr3::{self, Status};
-    let reason = match fsr3::status() {
-        Status::Ready(_) => None,
-        Status::Unchecked => Some("Checking FSR 3.1 availability".to_owned()),
-        Status::Unavailable(reason) => Some(reason),
-    };
-    if reason.is_some() {
-        form.frame_generation = false;
+    use crate::export::FrameGeneration;
+    let modes = crate::render::fsr3::generation_modes();
+    let [legacy, ml] = modes.unwrap_or_default();
+    let available = [
+        (FrameGeneration::Off, "Off", true),
+        (FrameGeneration::Fsr3, "FSR 3.1", legacy),
+        (FrameGeneration::Fsr4, "FSR 4", ml),
+    ];
+    if !available
+        .iter()
+        .any(|&(mode, _, ok)| ok && mode == form.frame_generation)
+    {
+        form.frame_generation = FrameGeneration::Off;
     }
-    ui.add_enabled(
-        reason.is_none(),
-        egui::Checkbox::new(&mut form.frame_generation, "FSR 3.1 frame generation"),
-    );
-    if let Some(reason) = reason {
-        ui.weak(reason);
-    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Frame generation");
+        if modes.is_none() {
+            ui.spinner();
+            ui.weak("Checking GPU support");
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        for (mode, label, ok) in available {
+            if ok {
+                ui.selectable_value(&mut form.frame_generation, mode, label);
+            }
+        }
+    });
     ui.add_space(theme::SPACE_S);
     ui.label(RichText::new("Additional scenes").color(theme::TEXT_MUTED));
     let others: Vec<_> = scenes
