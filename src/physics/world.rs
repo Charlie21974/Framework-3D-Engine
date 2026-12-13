@@ -441,6 +441,11 @@ impl Sim {
                 .find(|c| c.entity == character.entity)
             {
                 character.carry_over(old);
+                if character.data.height != old.data.height {
+                    // Resize instantly, without interpolating from the old centre or
+                    // giving the kinematic body an artificial vertical velocity.
+                    Self::place_character(&mut next.world, &mut next.links, character);
+                }
             }
         }
         next.accumulator = self.accumulator;
@@ -528,8 +533,63 @@ impl Sim {
         convert::set_world_position(scene, entity, position);
     }
 
+    fn place_character(
+        world: &mut rp::PhysicsWorld,
+        links: &mut [Link],
+        character: &CharacterState,
+    ) {
+        let body = &mut world.bodies[character.handle];
+        body.set_translation(to_rapier(character.position), true);
+        body.set_next_kinematic_translation(to_rapier(character.position));
+        if let Some(link) = links.iter_mut().find(|l| l.handle == character.handle) {
+            link.prev.0 = character.position;
+            link.curr.0 = character.position;
+            link.from.0 = character.position;
+        }
+    }
+
+    fn prepare_characters(&mut self) {
+        if !self.characters.iter().any(|c| c.placement_pending) {
+            return;
+        }
+        let world = &mut self.world;
+        // Casts precede Rapier's step. Include newly built colliders and any
+        // solids teleported in the same request batch as the character.
+        world
+            .bodies
+            .propagate_modified_body_positions_to_colliders(&mut world.colliders);
+        for (handle, collider) in world.colliders.iter() {
+            world.broad_phase.set_aabb(
+                &world.integration_parameters,
+                handle,
+                collider.compute_aabb(),
+            );
+        }
+        for character in &mut self.characters {
+            if !character.placement_pending {
+                continue;
+            }
+            character.placement_pending = false;
+            if let Some(position) = character.recover_placement(world) {
+                character.position = position;
+                Self::place_character(world, &mut self.links, character);
+                // Subsequent character queries must see this capsule at its new centre.
+                for &handle in world.bodies[character.handle].colliders() {
+                    let collider = &mut world.colliders[handle];
+                    collider.set_translation(to_rapier(position));
+                    world.broad_phase.set_aabb(
+                        &world.integration_parameters,
+                        handle,
+                        collider.compute_aabb(),
+                    );
+                }
+            }
+        }
+    }
+
     /// Advance by a frame's worth of fixed steps and write interpolated poses to the scene.
     pub fn update(&mut self, scene: &mut Scene, input: &Input, dt: f32, events: &mut Vec<Event>) {
+        self.prepare_characters();
         if let Some(player) = self.characters.first_mut() {
             player.read_input(input);
         }

@@ -17,6 +17,9 @@ const PITCH_LIMIT: f32 = 1.45;
 const KEY_TURN: f32 = 120.0;
 const COYOTE: f32 = 0.10;
 const BUFFER: f32 = 0.12;
+// Follow short descents independently of the maximum climbable obstacle.
+const GROUND_SNAP: f32 = 0.17;
+const OFFSET: f32 = 0.02;
 
 #[derive(Clone, Copy)]
 struct Follow {
@@ -48,6 +51,7 @@ pub struct CharacterState {
     /// Horizontal velocity from impulses, decaying over time.
     pub push: Vec3,
     pub grounded: bool,
+    pub placement_pending: bool,
     /// Controls read from the latest frame (only the player character gets input).
     wish: Vec3,
     sprint: bool,
@@ -81,6 +85,7 @@ impl CharacterState {
             vertical: 0.0,
             push: Vec3::ZERO,
             grounded: false,
+            placement_pending: true,
             wish: Vec3::ZERO,
             sprint: false,
             velocity: Vec3::ZERO,
@@ -105,11 +110,71 @@ impl CharacterState {
         Vec3::new(-self.yaw.sin(), 0.0, -self.yaw.cos())
     }
 
-    pub fn collider(&self) -> rp::ColliderBuilder {
+    fn shape(&self) -> rp::SharedShape {
         let half = (self.data.height * 0.5 - self.data.radius).max(0.0);
-        rp::ColliderBuilder::capsule_y(half, self.data.radius)
+        rp::SharedShape::capsule_y(half, self.data.radius)
+    }
+
+    pub fn collider(&self) -> rp::ColliderBuilder {
+        rp::ColliderBuilder::new(self.shape())
             .active_events(rp::ActiveEvents::COLLISION_EVENTS)
             .user_data(self.entity.into())
+    }
+
+    /// Lift an embedded spawn or teleport without snapping airborne characters down.
+    pub fn recover_placement(&self, world: &rp::PhysicsWorld) -> Option<Vec3> {
+        let shape = self.shape();
+        let filter = rp::QueryFilter::default()
+            .exclude_rigid_body(self.handle)
+            .exclude_sensors();
+        let queries = world.query_pipeline_with_filter(filter);
+        let pose = super::convert::pose(self.position, Quat::IDENTITY);
+        // Parry supports capsule/heightfield contacts but not their intersection test.
+        let overlaps = |at| {
+            let bounds = shape.compute_aabb(&at);
+            let capsule = shape.as_ref();
+            queries
+                .intersect_aabb_conservative(bounds)
+                .filter(move |(_, collider)| {
+                    let contact = rapier3d::parry::query::contact(
+                        &at,
+                        capsule,
+                        collider.position(),
+                        collider.shape(),
+                        0.0,
+                    );
+                    matches!(contact, Ok(Some(contact)) if contact.dist < 0.0)
+                })
+        };
+        // A roof may intersect the raised cast origin. Only cast against solids
+        // already touching the lower part of the original capsule.
+        let supports: Vec<_> = overlaps(pose)
+            .filter(|(_, collider)| collider.compute_aabb().mins.y <= self.position.y)
+            .map(|(handle, _)| handle)
+            .collect();
+        if supports.is_empty() {
+            return None;
+        }
+        let height = self.data.height;
+        let raised = self.position + Vec3::Y * height;
+        let support = |handle, _: &rp::Collider| supports.contains(&handle);
+        let (_, hit) = world
+            .query_pipeline_with_filter(filter.predicate(&support))
+            .cast_shape(
+                &super::convert::pose(raised, Quat::IDENTITY),
+                -rp::Vector::Y,
+                shape.as_ref(),
+                rapier3d::parry::query::ShapeCastOptions::with_max_time_of_impact(
+                    height + self.data.step_height + OFFSET,
+                ),
+            )?;
+        let lift = height - hit.time_of_impact + OFFSET;
+        if lift <= 0.0 || lift > height || hit.normal1.y <= 0.0 {
+            return None;
+        }
+        let result = self.position + Vec3::Y * lift;
+        let corrected = super::convert::pose(result, Quat::IDENTITY);
+        overlaps(corrected).next().is_none().then_some(result)
     }
 
     pub fn feet(&self) -> Vec3 {
@@ -117,6 +182,8 @@ impl CharacterState {
     }
 
     pub fn carry_over(&mut self, old: &Self) {
+        // The scene stores the centre. Grow or shrink above the same feet.
+        self.position.y += (self.data.height - old.data.height) * 0.5;
         self.yaw = old.yaw;
         self.pitch = old.pitch;
         self.vertical = old.vertical;
@@ -142,6 +209,7 @@ impl CharacterState {
     }
 
     pub fn teleport(&mut self, position: Vec3) {
+        self.placement_pending = true;
         self.follow = None;
         self.grounded = false;
         self.grace = 0.0;
@@ -178,7 +246,7 @@ impl CharacterState {
         let slope = self.data.slope_limit.to_radians();
         rc::KinematicCharacterController {
             up: rp::Vector::Y,
-            offset: rc::CharacterLength::Absolute(0.02),
+            offset: rc::CharacterLength::Absolute(OFFSET),
             slide: true,
             autostep: (self.data.step_height > 0.0).then_some(rc::CharacterAutostep {
                 max_height: rc::CharacterLength::Absolute(self.data.step_height),
@@ -187,9 +255,8 @@ impl CharacterState {
             }),
             max_slope_climb_angle: slope,
             min_slope_slide_angle: slope,
-            snap_to_ground: (self.vertical <= 0.0).then_some(rc::CharacterLength::Absolute(
-                self.data.step_height.max(0.15) + 0.02,
-            )),
+            snap_to_ground: (self.vertical <= 0.0)
+                .then_some(rc::CharacterLength::Absolute(GROUND_SNAP)),
             ..Default::default()
         }
     }
@@ -291,10 +358,7 @@ pub fn step(
     let desired = (state.velocity + state.push + Vec3::Y * state.vertical) * dt;
 
     let controller = state.controller();
-    let shape = rp::SharedShape::capsule_y(
-        (state.data.height * 0.5 - state.data.radius).max(0.0),
-        state.data.radius,
-    );
+    let shape = state.shape();
     let character_pose = super::convert::pose(state.position, Quat::IDENTITY);
     let mut collisions = Vec::new();
     let filter = rp::QueryFilter::default()
