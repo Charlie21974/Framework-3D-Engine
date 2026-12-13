@@ -203,6 +203,13 @@ impl std::ops::Deref for Entry {
     }
 }
 
+// The exporter rewrites copied entries (previews, file lists) for the packaged manifest.
+impl std::ops::DerefMut for Entry {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.data
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CatalogEntry {
     pub id: String,
