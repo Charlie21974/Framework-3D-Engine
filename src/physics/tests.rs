@@ -1086,3 +1086,47 @@ fn step_time_for_1000_dynamic_bodies() {
         sorted[sorted.len() - 1],
     );
 }
+
+#[test]
+fn terrain_collider_matches_the_rendered_heights() {
+    use crate::terrain::{Heightfield, Terrain};
+    use glam::Vec2;
+    use rapier3d::prelude as rp;
+    // Asymmetric in X and Z so a transposed or offset field cannot pass.
+    let field = Heightfield::from_fn(
+        [41, 23],
+        Vec2::new(40.0, 22.0),
+        Vec2::new(-12.0, -5.0),
+        |p| 0.15 * p.x + 0.02 * p.y * p.y + (p.x * 0.4).sin() * 0.5,
+    );
+    let mut scene = Scene::empty();
+    scene.terrain = Some(std::sync::Arc::new(Terrain::new(field, 8, 1, 1)));
+    let sim = world::Sim::build(&scene, &Geometry::new(), &mut Vec::new());
+    let terrain = scene.terrain.as_ref().unwrap();
+    let ground = sim
+        .world
+        .colliders
+        .iter()
+        .map(|(_, collider)| collider)
+        .find(|collider| collider.shape().as_heightfield().is_some())
+        .expect("terrain collider");
+    for &(x, z) in &[
+        (-11.0, -4.0),
+        (0.3, 7.7),
+        (13.6, 2.2),
+        (25.4, 15.5),
+        (-3.3, 12.1),
+    ] {
+        let ray = rp::Ray::new(rp::Vector::new(x, 100.0, z), -rp::Vector::Y);
+        let toi = ground
+            .shape()
+            .cast_ray(ground.position(), &ray, 200.0, true)
+            .expect("terrain hit");
+        let hit = 100.0 - toi;
+        let expected = terrain.height(x, z);
+        assert!(
+            (hit - expected).abs() < 0.08,
+            "({x}, {z}): collider {hit}, terrain {expected}"
+        );
+    }
+}
