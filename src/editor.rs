@@ -26,6 +26,7 @@ use crate::{
         content::ContentBrowser,
         history::history_ui,
         icons::{self, Icon},
+        inspect,
         outliner::Outliner,
         profiler::Profiler,
         settings::{graphics_ui, project_settings_ui},
@@ -993,6 +994,26 @@ fn inspect_entity(ui: &mut Ui, entity: &mut Entity, locked: bool) -> bool {
     inspect_components(ui, entity)
 }
 
+/// Generic editor for a component with no hand-written inspector: typed widgets built from the
+/// data (and any schema registered for `key`), with a raw JSON toggle for power users.
+fn inspect_fallback(ui: &mut Ui, key: &str, value: &mut serde_json::Value) -> bool {
+    let raw_id = ui.make_persistent_id(("raw_json_mode", key));
+    let mut raw: bool = ui.data_mut(|data| data.get_temp(raw_id).unwrap_or(false));
+    if ui
+        .selectable_label(raw, "Raw JSON")
+        .on_hover_text("Edit this component as JSON text. Invalid JSON is not applied.")
+        .clicked()
+    {
+        raw = !raw;
+        ui.data_mut(|data| data.insert_temp(raw_id, raw));
+    }
+    if raw {
+        inspect::raw_json_editor(ui, value)
+    } else {
+        inspect::value_editor(ui, value, &inspect::schema_for(key))
+    }
+}
+
 fn inspect_components(ui: &mut Ui, entity: &mut Entity) -> bool {
     section_heading(ui, "Components");
     let mut changed = false;
@@ -1015,11 +1036,7 @@ fn inspect_components(ui: &mut Ui, entity: &mut Entity) -> bool {
             });
             match info.and_then(|info| info.inspector) {
                 Some(inspector) => changed |= inspector(ui, value),
-                None => {
-                    let text = serde_json::to_string(value).unwrap_or_default();
-                    ui.add(egui::Label::new(RichText::new(text).font(theme::mono())).wrap())
-                        .on_hover_text("No editor is registered for this component; AI tools and scripts can still edit it.");
-                }
+                None => changed |= inspect_fallback(ui, key, value),
             }
         });
     }

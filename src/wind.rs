@@ -1,6 +1,4 @@
-use std::ops::RangeInclusive;
-
-use eframe::egui::{self, Align, Layout, RichText, Ui};
+use eframe::egui::{self, RichText, Ui};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -140,39 +138,9 @@ pub fn wind_ui(ui: &mut Ui, wind: &mut Wind) -> bool {
     egui::CollapsingHeader::new(RichText::new("Wind").size(14.0).strong())
         .id_salt("wind")
         .show(ui, |ui| {
-            slider(
-                ui,
-                "Direction",
-                &mut wind.direction_deg,
-                -180.0..=180.0,
-                "°",
-            );
-            slider(ui, "Speed", &mut wind.speed, 0.0..=20.0, " m/s");
-            slider(ui, "Gustiness", &mut wind.gustiness, 0.0..=1.0, "");
-            slider(ui, "Turbulence", &mut wind.turbulence, 0.0..=1.0, "");
+            crate::ui::inspect::serde_editor(ui, wind, &crate::ui::inspect::schema_for("wind"));
         });
     *wind != before
-}
-
-fn slider(ui: &mut Ui, label: &str, value: &mut f32, range: RangeInclusive<f32>, suffix: &str) {
-    ui.push_id(label, |ui| {
-        ui.horizontal(|ui| {
-            let muted = ui.visuals().weak_text_color();
-            ui.label(RichText::new(label).size(12.0).color(muted));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let old_value = *value;
-                ui.add(
-                    egui::Slider::new(value, range)
-                        .max_decimals(2)
-                        .suffix(suffix),
-                )
-                .on_hover_text(label);
-                if !value.is_finite() {
-                    *value = old_value;
-                }
-            });
-        });
-    });
 }
 
 #[cfg(test)]

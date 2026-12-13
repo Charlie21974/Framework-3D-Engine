@@ -23,6 +23,14 @@ Open panels from **Window**. Drag tabs to rearrange the workspace and drag divid
 
 Enter a name in **Layout name** and click **Save** to keep a copy. Use the **Saved** list to load or delete named layouts. The current workspace and named layouts live in `<config>/Framework3D/layouts.json`. Set `FRAMEWORK3D_CONFIG_DIR` to override the directory. Use `--layout NAME` to start with a preset for one run.
 
+## Automatic inspector
+
+Components without a dedicated editor, and settings such as Wind, get a panel built from their data. Numbers become drag fields or sliders, true/false values become checkboxes, text becomes text fields, three or four numbers become X/Y/Z(/W) rows (or a colour picker when the field is named like a colour), nested objects become collapsible sections, and lists have Add item, move up/down and remove buttons. A **Reset** button restores a field's default when one is known. Inspectors with eight or more top-level fields get a filter box.
+
+Every change creates an undo step like any other Inspector edit; continuous drags merge into one. Components with no dedicated editor also have a **Raw JSON** toggle. Invalid JSON is flagged and not applied.
+
+Developers: `ui::inspect::register_schema(name, Schema)` adds labels, tooltips, ranges, units, enum options and colour hints. `value_editor` edits a `serde_json::Value`, and `serde_editor` edits any serde type that implements `Default`.
+
 ## Editing and play
 
 Use **Edit → Undo** and **Redo** to step through edit commands. The toolbar's Play control starts simulation from the edit scene. Pause holds the current runtime state, Play resumes it, and Stop restores the edit scene.
