@@ -11,6 +11,7 @@ pub const WIND_WGSL: &str = include_str!("vegetation/wind.wgsl");
 
 const GUST_LENGTH: f32 = 14.0;
 const GUST_WIDTH: f32 = 22.0;
+const GUST_WARP: f32 = 0.55;
 const EDDY_SIZE: f32 = 3.5;
 const GUST_SEED: u32 = 0x51f1_5e1d;
 const EDDY_SEED: u32 = 0x2c1b_3c6d;
@@ -67,9 +68,9 @@ impl Wind {
         let speed = self.speed.max(0.0);
         let travel = speed * 0.85 + 0.6;
         let gust_point = Vec2::new((along - travel * time) / GUST_LENGTH, across / GUST_WIDTH);
-        let broad = 0.62 * noise::value(gust_point, GUST_SEED)
-            + 0.38 * noise::value(gust_point * 2.13 + Vec2::new(7.31, 3.17), GUST_SEED + 1);
-        let gust = noise::smoothstep(0.32, 0.78, broad);
+        let warp = GUST_WARP * (noise::value(gust_point, GUST_SEED) - 0.5);
+        let wave = (std::f32::consts::TAU * (gust_point.x + warp)).sin();
+        let gust = noise::smoothstep(-0.75, 0.75, wave);
         let strength = speed * (1.0 + self.gustiness * (1.5 * gust - 0.75)).max(0.0);
         let eddy_point = Vec2::new(
             (along - speed * time) / EDDY_SIZE,
@@ -233,6 +234,25 @@ mod tests {
         );
         let heading = sum.y.atan2(sum.x).to_degrees();
         assert!((heading - wind.direction_deg).abs() < 3.0, "{heading}");
+    }
+
+    #[test]
+    fn gusts_have_distinct_crests_and_lulls_across_the_field() {
+        let wind = breeze();
+        let along = wind.direction();
+        let across = Vec2::new(-along.y, along.x);
+        for row in -5..=5 {
+            let origin = across * (row as f32 * 7.0);
+            let mut crest = 0;
+            let mut lull = 0;
+            for step in 0..84 {
+                let p = origin + along * (step as f32 * 0.25);
+                let gust = wind.sample(p, 1.0).gust;
+                crest += usize::from(gust > 0.9);
+                lull += usize::from(gust < 0.1);
+            }
+            assert!(crest >= 8 && lull >= 8, "row {row}: {crest}, {lull}");
+        }
     }
 
     #[test]

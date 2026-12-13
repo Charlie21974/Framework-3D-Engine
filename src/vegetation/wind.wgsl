@@ -5,7 +5,7 @@
 //   position : world-space XZ position in meters.
 //   time     : scene time in seconds (the same clock the CPU passes to `Wind::sample`).
 //   wind     : `Wind::gpu()[0]` = (direction x, direction z, mean speed m/s, gustiness 0..1).
-//   wind_ext : `Wind::gpu()[1]` = (turbulence 0..1, 0, 0, 0).
+//   wind_ext : (turbulence 0..1, scene time in seconds, 0, 0) after vegetation sets y.
 //   Returns the local air velocity (XZ, m/s), the traveling gust envelope (0..1) and a signed
 //   small-scale flutter value (-1..1) for leaf and blade jitter.
 //
@@ -24,6 +24,7 @@ struct WindSample {
 
 const WIND_GUST_LENGTH: f32 = 14.0;
 const WIND_GUST_WIDTH: f32 = 22.0;
+const WIND_GUST_WARP: f32 = 0.55;
 const WIND_EDDY_SIZE: f32 = 3.5;
 const WIND_GUST_SEED: u32 = 0x51f15e1du;
 const WIND_EDDY_SEED: u32 = 0x2c1b3c6du;
@@ -72,9 +73,9 @@ fn wind_sample(position: vec2<f32>, time: f32, wind: vec4<f32>, wind_ext: vec4<f
     let speed = max(wind.z, 0.0);
     let travel = speed * 0.85 + 0.6;
     let gust_point = vec2<f32>((along - travel * time) / WIND_GUST_LENGTH, across / WIND_GUST_WIDTH);
-    let broad = 0.62 * value_noise(gust_point, WIND_GUST_SEED)
-        + 0.38 * value_noise(gust_point * 2.13 + vec2<f32>(7.31, 3.17), WIND_GUST_SEED + 1u);
-    let gust = smoothstep(0.32, 0.78, broad);
+    // Warp the fronts in the moving frame so nearby rows crest together.
+    let warp = WIND_GUST_WARP * (value_noise(gust_point, WIND_GUST_SEED) - 0.5);
+    let gust = smoothstep(-0.75, 0.75, sin(6.28318531 * (gust_point.x + warp)));
     let strength = speed * max(1.0 + wind.w * (1.5 * gust - 0.75), 0.0);
     let eddy_point = vec2<f32>(
         (along - speed * time) / WIND_EDDY_SIZE,
