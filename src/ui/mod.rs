@@ -7,6 +7,7 @@
 pub mod commands;
 pub mod console;
 pub mod content;
+pub mod export_wizard;
 pub mod history;
 pub mod icons;
 pub mod inspect;

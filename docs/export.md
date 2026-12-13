@@ -74,3 +74,14 @@ Graphics values are `Low`, `Medium`, `High`, `Ultra` and `Cinematic`. See [scrip
 ## Runtime integration
 
 `Runtime::save_game(&mut self, slot: &str) -> Result<(), String>` and `Runtime::load_game(&mut self, slot: &str) -> Result<(), String>` queue work for the next playing frame. Check `Runtime::take_log()` for completion errors. Only one request can be pending. Paused sessions need to resume. These calls are available to engine handlers. Separate AI tool registration is pending.
+
+## Export wizard
+
+File → Export Game… opens a modal wizard (`src/ui/export_wizard.rs`) that drives `spawn_export`.
+
+1. **Game**: name (same rules as the exporter), version, start scene, optional additional scenes found under the project folder, windowed size or fullscreen, and graphics preset.
+2. **Destination**: pick a folder. The game is written to `<folder>/<game name>`. The output folder must not exist, because the exporter never overwrites or merges, and it cannot be inside the project folder. Files are staged in a sibling temporary folder and moved into place only after every write succeeds.
+3. **Review**: a summary of every choice. If an included scene has unsaved changes, the button reads "Save and Export" and saves first. An untitled scene must be saved into the project folder before the wizard continues. If the save is cancelled, nothing is exported.
+4. **Export**: a progress bar with the current file. The exporter has no cancel support, so there is no cancel button. The result page shows file count, total size, the output path with a copy button and every warning. A failure shows the error with Retry.
+
+The last name, version and folder are remembered per project for the current session.
