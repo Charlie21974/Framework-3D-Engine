@@ -1,0 +1,54 @@
+# Framework roadmap
+
+Framework is an engine for third-person open-world games set in lush nature with heightened, painterly lighting. It provides systems and visual tools; it does not ship game content.
+
+## Targets
+
+- 60 FPS natively at 1440p on a mid-range GPU (RX 9070-class), and 120+ FPS with FSR and frame generation.
+- Every feature ships with documentation, tests and a before/after benchmark, and the AI core can use it within its permissions.
+- No control ships before the engine feature behind it works.
+
+## Starting point (December 2026)
+
+- **Rendering:** physically based rendering, volumetric clouds, cascaded shadows (far cascades refresh on alternate frames), AO, bloom and tone mapping.
+- **Grass:** GPU grass with wind, culling, compaction, per-blade precompute and distance-based segments.
+- **Plants and performance:** plant models with LOD chains, GPU culling, BC7 textures and threaded loading.
+- **Systems:** Rapier physics, Kira audio, Rhai scripting, the AI core, the editor and the CC0 asset library.
+- **Heavy cinematic benchmark:** about 2.7 ms of GPU time per frame.
+
+## Working method
+
+- **Roles:** Codex does all engine work, Sonnet does GUI, Haiku gathers context. The Opus lead writes briefs, reviews diffs and merges.
+- **Assignments:** related work is bundled into one assignment. Each worker gets its own worktree and one writer per file.
+- **Checks:** once per wave, one benchmark script runs every scene before and after, followed by one combined round of `cargo fmt`, `clippy` and `test`.
+- **Screenshots:** captured and inspected for every visual change.
+- **Opus advisers:** only for frame generation and world streaming.
+- **Shared editor tools:**
+  - **Automatic inspector:** builds editor panels straight from engine settings.
+  - **Node canvas:** shared by every graph editor.
+  - **Spline tool:** shared by rivers and roads.
+
+## Waves
+
+| Wave | Engine (Codex) | GUI (Sonnet) | Tasks |
+| --- | --- | --- | --- |
+| 1 | Character controller, third-person camera, grass and bushes reacting to the player; motion vectors, camera jitter and TAA; global guided wind field | Theme, saved layouts, command palette, accessibility; Play-mode tools and operation-log viewer; automatic inspector and debug-views menu | ~9 |
+| 2 | Animated character (locomotion blending, foot placement); generic upscaler framework and FSR upscaling (Native AA, Quality, Balanced, Performance); standalone game export with save/load | Animation preview; export wizard; graphics settings and performance overlay | ~9 |
+| 3 | FSR frame generation with the UI excluded from interpolation and even frame pacing; Anti-Lag 2, FPS limiter | Covered by the inspector and settings | ~5 |
+| 4 | Time of day and weather; volumetric fog and god rays; colour grading by biome and time; probe global illumination; rivers and lakes; GPU particles; plant LOD by on-screen size and grass occlusion | Time-of-day and weather timeline; grading editor with split view; spline tool for rivers; particle curve editor | ~20 |
+| 5 | Graph runtime with behaviour trees and Blueprint-style event graphs (Rhai custom nodes); navmesh with crowd avoidance; perception; animation state machine; spawning rules with agent LOD; editable template graphs | Node canvas with search and live debugging; behaviour tree view; state machine editor | ~18 |
+| 6 | World streaming and large terrain with a floating origin; tree impostors; biome rules; road splines; gameplay framework (interaction, inventory data, quest/dialogue runtime, save games) | World map with streaming cells; biome painter; HUD widget editor; quest/dialogue graph; in-game settings menu template | ~24 |
+
+Total: about 70 tasks plus about 15 fix-up rounds, an estimated 8–11 hours of working time over 3–5 sessions.
+
+**Milestone after Wave 3:** a playable, exportable nature scene with FSR and frame generation.
+
+## Risks
+
+- **Frame generation:** wgpu controls how frames reach the screen. Presentation pacing may take extra rounds.
+- **Global illumination and world streaming:** these are the hardest systems and may each need another round.
+
+## Out of scope for now
+
+- **DLSS:** deferred. The upscaler interface stays generic so DLSS or XeSS can be added later.
+- **Not planned:** multiplayer, consoles and mobile, hardware ray tracing, cinematic sequencer, cloth and hair simulation, ragdolls, destruction, vehicles, deformable snow and mud, localisation, VR.
