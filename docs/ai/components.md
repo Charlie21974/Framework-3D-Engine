@@ -131,6 +131,7 @@ Default data:
 
 ```json
 {
+  "bush_speed": 0.6000000238418579,
   "camera": "third_person",
   "camera_distance": 4.5,
   "eye_height": 1.600000023841858,
@@ -138,6 +139,7 @@ Default data:
   "jump_height": 1.100000023841858,
   "look_sensitivity": 0.25,
   "radius": 0.3499999940395355,
+  "shoulder_offset": 0.0,
   "slope_limit": 45.0,
   "speed": 4.0,
   "sprint": 1.7999999523162842,

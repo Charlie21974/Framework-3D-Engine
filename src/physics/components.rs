@@ -381,6 +381,9 @@ pub struct Character {
     pub speed: f32,
     /// Speed multiplier while Shift is held.
     pub sprint: f32,
+    /// Movement multiplier at full bush density.
+    #[serde(default = "default_bush_speed")]
+    pub bush_speed: f32,
     /// Jump apex height in metres; 0 disables jumping.
     pub jump_height: f32,
     /// Steepest walkable slope in degrees.
@@ -393,10 +396,17 @@ pub struct Character {
     pub camera: CameraMode,
     /// Third-person distance behind the head, in metres.
     pub camera_distance: f32,
+    /// Signed third-person offset to camera right, in metres.
+    #[serde(default)]
+    pub shoulder_offset: f32,
     /// Eye height above the feet, in metres.
     pub eye_height: f32,
     /// Degrees of turn per point of mouse movement.
     pub look_sensitivity: f32,
+}
+
+fn default_bush_speed() -> f32 {
+    0.6
 }
 
 impl Default for Character {
@@ -404,6 +414,7 @@ impl Default for Character {
         Self {
             speed: 4.0,
             sprint: 1.8,
+            bush_speed: default_bush_speed(),
             jump_height: 1.1,
             slope_limit: 45.0,
             step_height: 0.35,
@@ -411,6 +422,7 @@ impl Default for Character {
             radius: 0.35,
             camera: CameraMode::ThirdPerson,
             camera_distance: 4.5,
+            shoulder_offset: 0.0,
             eye_height: 1.6,
             look_sensitivity: 0.25,
         }
@@ -421,6 +433,10 @@ impl Checked for Character {
     fn check(&self) -> Result<(), String> {
         non_negative("speed", self.speed)?;
         positive("sprint", self.sprint)?;
+        if !(0.0..=1.0).contains(&self.bush_speed) {
+            return Err("bush_speed must be between 0 and 1".into());
+        }
+        finite("shoulder_offset", &[self.shoulder_offset])?;
         non_negative("jump_height", self.jump_height)?;
         if !(0.0..90.0).contains(&self.slope_limit) {
             return Err("slope_limit must be between 0 and 90 degrees".into());
@@ -725,6 +741,14 @@ fn character_inspector(ui: &mut Ui, value: &mut Value) -> bool {
         number(ui, "Sprint ×", &mut character.sprint, 0.05, (0.1, 10.0), "");
         number(
             ui,
+            "Bush speed ×",
+            &mut character.bush_speed,
+            0.01,
+            (0.0, 1.0),
+            "",
+        );
+        number(
+            ui,
             "Jump height",
             &mut character.jump_height,
             0.05,
@@ -760,6 +784,14 @@ fn character_inspector(ui: &mut Ui, value: &mut Value) -> bool {
             ],
         );
         if character.camera == CameraMode::ThirdPerson {
+            number(
+                ui,
+                "Shoulder offset",
+                &mut character.shoulder_offset,
+                0.01,
+                (-2.0, 2.0),
+                " m",
+            );
             number(
                 ui,
                 "Distance",

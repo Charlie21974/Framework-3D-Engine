@@ -15,6 +15,26 @@ pub const MASS: f32 = 80.0;
 const PITCH_LIMIT: f32 = 1.45;
 /// Degrees per second turned by the arrow keys.
 const KEY_TURN: f32 = 120.0;
+const COYOTE: f32 = 0.10;
+const BUFFER: f32 = 0.12;
+
+#[derive(Clone, Copy)]
+struct Follow {
+    pivot: Vec3,
+    velocity: Vec3,
+    distance: f32,
+}
+
+fn accelerate(current: Vec3, target: Vec3, grounded: bool, dt: f32) -> Vec3 {
+    let rate = if !grounded {
+        10.0
+    } else if target == Vec3::ZERO {
+        44.0
+    } else {
+        68.0
+    };
+    current + (target - current).clamp_length_max(rate * dt)
+}
 
 pub struct CharacterState {
     pub entity: u32,
@@ -31,7 +51,12 @@ pub struct CharacterState {
     /// Controls read from the latest frame (only the player character gets input).
     wish: Vec3,
     sprint: bool,
-    jump: bool,
+    velocity: Vec3,
+    facing: f32,
+    grace: f32,
+    buffer: f32,
+    follow: Option<Follow>,
+    tilt: f32,
     turn: f32,
 }
 
@@ -46,23 +71,34 @@ impl CharacterState {
         Self {
             entity,
             handle: rp::RigidBodyHandle::invalid(),
+            pitch: match data.camera {
+                CameraMode::FirstPerson => -0.15,
+                CameraMode::ThirdPerson => -0.22,
+            },
             data,
             position,
             yaw,
-            pitch: -0.15,
             vertical: 0.0,
             push: Vec3::ZERO,
             grounded: false,
             wish: Vec3::ZERO,
             sprint: false,
-            jump: false,
+            velocity: Vec3::ZERO,
+            facing: yaw,
+            grace: 0.0,
+            buffer: 0.0,
+            follow: None,
+            tilt: 0.0,
             turn: 0.0,
         }
     }
 
-    /// The body faces along the look direction (local -Z).
+    /// Third-person orbit is independent of the body's heading.
     pub fn rotation(&self) -> Quat {
-        Quat::from_rotation_y(self.yaw)
+        Quat::from_rotation_y(match self.data.camera {
+            CameraMode::FirstPerson => self.yaw,
+            CameraMode::ThirdPerson => self.facing,
+        })
     }
 
     pub fn forward(&self) -> Vec3 {
@@ -86,9 +122,15 @@ impl CharacterState {
         self.vertical = old.vertical;
         self.push = old.push;
         self.grounded = old.grounded;
+        self.facing = old.facing;
+        self.velocity = old.velocity;
+        self.grace = old.grace;
+        self.buffer = old.buffer;
+        self.follow = old.follow;
     }
 
     pub fn set_velocity(&mut self, velocity: Vec3) {
+        self.velocity = Vec3::ZERO;
         self.vertical = velocity.y;
         self.push = velocity.with_y(0.0);
     }
@@ -100,6 +142,11 @@ impl CharacterState {
     }
 
     pub fn teleport(&mut self, position: Vec3) {
+        self.follow = None;
+        self.grounded = false;
+        self.grace = 0.0;
+        self.buffer = 0.0;
+        self.velocity = Vec3::ZERO;
         self.position = position;
         self.vertical = 0.0;
         self.push = Vec3::ZERO;
@@ -115,12 +162,11 @@ impl CharacterState {
                 (self.pitch - input.mouse_delta.y * sensitivity).clamp(-PITCH_LIMIT, PITCH_LIMIT);
         }
         self.turn = input.axis("arrowright", "arrowleft");
-        let pitch_keys = input.axis("arrowdown", "arrowup");
-        self.pitch = (self.pitch + pitch_keys * 0.02).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+        self.tilt = input.axis("arrowdown", "arrowup");
         self.wish = Vec3::new(input.axis("a", "d"), 0.0, input.axis("s", "w"));
         self.sprint = input.held("shift");
         if input.pressed("space") {
-            self.jump = true;
+            self.buffer = BUFFER;
         }
         if input.scroll != 0.0 {
             self.data.camera_distance =
@@ -141,14 +187,14 @@ impl CharacterState {
             }),
             max_slope_climb_angle: slope,
             min_slope_slide_angle: slope,
-            snap_to_ground: Some(rc::CharacterLength::Absolute(0.2)),
+            snap_to_ground: (self.vertical <= 0.0).then_some(rc::CharacterLength::Absolute(
+                self.data.step_height.max(0.15) + 0.02,
+            )),
             ..Default::default()
         }
     }
 
-    /// Place the camera at the eyes, or behind and above the head without passing through
-    /// walls.
-    pub fn camera(&self, world: &rp::PhysicsWorld, position: Vec3) -> Camera {
+    pub fn camera(&mut self, world: &rp::PhysicsWorld, position: Vec3, dt: f32) -> Camera {
         let eye = position + Vec3::Y * (self.data.eye_height - self.data.height * 0.5);
         let look = Vec3::new(
             -self.yaw.sin() * self.pitch.cos(),
@@ -156,43 +202,93 @@ impl CharacterState {
             -self.yaw.cos() * self.pitch.cos(),
         );
         match self.data.camera {
-            CameraMode::FirstPerson => Camera::look_at(eye, eye + look),
+            CameraMode::FirstPerson => {
+                self.follow = None;
+                Camera::look_at(eye, eye + look)
+            }
             CameraMode::ThirdPerson => {
-                let back = -look;
-                let mut distance = self.data.camera_distance;
+                let right = self.forward().cross(Vec3::Y);
+                let distance = self.data.camera_distance;
+                let follow = self.follow.get_or_insert(Follow {
+                    pivot: eye,
+                    velocity: Vec3::ZERO,
+                    distance,
+                });
+                // Exact critically damped spring for a stationary target over this frame.
+                let dt = dt.clamp(0.0, 0.25);
+                let omega = 18.0;
+                let decay = (-omega * dt).exp();
+                let error = follow.pivot - eye;
+                let delta = (follow.velocity + omega * error) * dt;
+                follow.pivot = eye + (error + delta) * decay;
+                follow.velocity = (follow.velocity - omega * delta) * decay;
+
+                // Sweep the entire offset from the real eye, including spring lag and shoulder.
+                // Frame the upper torso so the feet stay clear of the lower edge.
+                let focus = follow.pivot - Vec3::Y * (self.data.eye_height * 0.15);
+                let arm = focus - eye + right * self.data.shoulder_offset - look * distance;
+                let direction = arm.normalize_or_zero();
+                let length = arm.length();
                 let filter = rp::QueryFilter::default()
                     .exclude_rigid_body(self.handle)
                     .exclude_sensors();
-                let ray = rp::Ray::new(to_rapier(eye), to_rapier(back));
-                if let Some((_, hit)) = world
+                let limit = world
                     .query_pipeline_with_filter(filter)
-                    .cast_ray(&ray, distance, true)
-                {
-                    distance = (hit - 0.2).max(0.3);
-                }
-                Camera::look_at(eye + back * distance, eye)
+                    .cast_shape(
+                        &super::convert::pose(eye, Quat::IDENTITY),
+                        to_rapier(direction),
+                        &rp::Ball::new(0.18),
+                        rapier3d::parry::query::ShapeCastOptions::with_max_time_of_impact(length),
+                    )
+                    .map_or(length, |(_, hit)| (hit.time_of_impact - 0.02).max(0.0));
+                follow.distance = limit.min(limit + (follow.distance - limit) * (-5.0 * dt).exp());
+                let camera = eye + direction * follow.distance;
+                Camera::look_at(camera, camera + look * follow.distance.max(1.0))
             }
         }
+    }
+
+    fn update_jump(&mut self, dt: f32, gravity: f32) {
+        if self.grounded && self.vertical <= 0.0 {
+            self.grace = COYOTE;
+        }
+        if self.buffer > 0.0 && self.grace > 0.0 && self.data.jump_height > 0.0 {
+            self.vertical = (2.0 * gravity * self.data.jump_height).sqrt();
+            self.grounded = false;
+            self.grace = 0.0;
+            self.buffer = 0.0;
+        }
+        self.grace = (self.grace - dt).max(0.0);
+        self.buffer = (self.buffer - dt).max(0.0);
     }
 }
 
 /// Move one character by one fixed step.
-pub fn step(world: &mut rp::PhysicsWorld, state: &mut CharacterState, dt: f32, gravity: f32) {
+pub fn step(
+    world: &mut rp::PhysicsWorld,
+    state: &mut CharacterState,
+    dt: f32,
+    gravity: f32,
+    bushes: f32,
+) {
     state.yaw += state.turn * KEY_TURN.to_radians() * dt;
+    state.pitch =
+        (state.pitch + state.tilt * KEY_TURN.to_radians() * dt).clamp(-PITCH_LIMIT, PITCH_LIMIT);
     let forward = state.forward();
     let right = Vec3::new(-forward.z, 0.0, forward.x);
-    let mut speed = state.data.speed;
+    let mut speed = state.data.speed * (1.0 - bushes * (1.0 - state.data.bush_speed));
     if state.sprint {
         speed *= state.data.sprint;
     }
     let wish = (right * state.wish.x + forward * state.wish.z).normalize_or_zero() * speed;
-    if state.jump && state.grounded && state.data.jump_height > 0.0 {
-        state.vertical = (2.0 * gravity * state.data.jump_height).sqrt();
-        state.grounded = false;
+    state.velocity = accelerate(state.velocity, wish, state.grounded, dt);
+    if state.velocity.length_squared() > 0.01 {
+        let angle = (-state.velocity.x).atan2(-state.velocity.z) - state.facing;
+        state.facing += angle.sin().atan2(angle.cos()) * (1.0 - (-16.0 * dt).exp());
     }
-    state.jump = false;
+    state.update_jump(dt, gravity);
     state.vertical -= gravity * dt;
-    let desired = (wish + state.push + Vec3::Y * state.vertical) * dt;
+    let desired = (state.velocity + state.push + Vec3::Y * state.vertical) * dt;
 
     let controller = state.controller();
     let shape = rp::SharedShape::capsule_y(
@@ -213,7 +309,7 @@ pub fn step(world: &mut rp::PhysicsWorld, state: &mut CharacterState, dt: f32, g
         |collision| collisions.push(collision),
     );
     let moved = from_rapier(movement.translation);
-    state.grounded = movement.grounded;
+    state.grounded = movement.grounded && state.vertical <= 0.0;
     if state.grounded && state.vertical < 0.0 {
         state.vertical = 0.0;
     }
@@ -241,5 +337,145 @@ pub fn step(world: &mut rp::PhysicsWorld, state: &mut CharacterState, dt: f32, g
     );
     if let Some(body) = world.bodies.get_mut(state.handle) {
         body.set_next_kinematic_position(super::convert::pose(state.position, state.rotation()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::physics::STEP;
+
+    fn player() -> CharacterState {
+        CharacterState::new(1, Character::default(), Vec3::ZERO, Quat::IDENTITY)
+    }
+
+    #[test]
+    fn acceleration_braking_and_air_control_are_bounded() {
+        let target = Vec3::X * 4.0;
+        let first = accelerate(Vec3::ZERO, target, true, STEP);
+        assert!(first.x > 0.0 && first.x < target.x);
+        assert!(accelerate(Vec3::ZERO, target, false, STEP).x < first.x);
+        assert!(accelerate(first, Vec3::ZERO, true, STEP).x < first.x);
+        assert_eq!(accelerate(first, target, true, 0.2), target);
+    }
+
+    #[test]
+    fn coyote_jump_is_single_use_and_buffer_expires() {
+        let mut state = player();
+        state.grounded = true;
+        state.update_jump(STEP, 9.81);
+        state.grounded = false;
+        state.buffer = BUFFER;
+        state.update_jump(STEP, 9.81);
+        assert!(state.vertical > 0.0);
+        state.vertical = 0.0;
+        state.buffer = BUFFER;
+        state.update_jump(STEP, 9.81);
+        assert_eq!(state.vertical, 0.0);
+        state.grounded = true;
+        state.update_jump(STEP, 9.81);
+        assert!(state.vertical > 0.0);
+
+        state.vertical = 0.0;
+        state.buffer = BUFFER;
+        state.update_jump(0.2, 9.81);
+        state.grounded = true;
+        state.update_jump(STEP, 9.81);
+        assert_eq!(state.vertical, 0.0);
+        state.grounded = false;
+        state.update_jump(0.2, 9.81);
+        state.buffer = BUFFER;
+        state.update_jump(STEP, 9.81);
+        assert_eq!(state.vertical, 0.0);
+    }
+
+    #[test]
+    fn slope_limit_controls_climbing() {
+        let mut world = rp::PhysicsWorld::default();
+        let angle = 30_f32.to_radians();
+        world
+            .colliders
+            .insert(rp::ColliderBuilder::cuboid(10.0, 0.1, 10.0).rotation(rp::Vector::Z * angle));
+        world.step();
+        let mut climb = |limit| {
+            let mut state = player();
+            state.data.slope_limit = limit;
+            state.data.step_height = 0.0;
+            state.position.y = 1.1;
+            state.wish = Vec3::X;
+            for _ in 0..45 {
+                step(&mut world, &mut state, STEP, 9.81, 0.0);
+            }
+            state.position.y
+        };
+
+        assert!(climb(45.0) > 1.6);
+        assert!(climb(20.0) < 1.2);
+    }
+
+    #[test]
+    fn camera_sweeps_shoulder_and_recovers_gradually() {
+        let mut state = player();
+        state.pitch = 0.0;
+        state.data.shoulder_offset = 0.5;
+        let mut world = rp::PhysicsWorld::default();
+        world.colliders.insert(
+            rp::ColliderBuilder::cuboid(0.1, 2.0, 0.1).translation(rp::Vector::new(0.4, 0.0, 2.0)),
+        );
+        world.step();
+        let close = state.camera(&world, Vec3::ZERO, STEP).eye();
+        assert!(close.z > 1.0 && close.z < 1.9);
+        let clear = rp::PhysicsWorld::default();
+        let next = state.camera(&clear, Vec3::ZERO, STEP).eye();
+        assert!(next.z > close.z && next.z < 3.0);
+    }
+
+    #[test]
+    fn terrain_supports_capsule_and_bushes_slow_walking() {
+        use crate::{
+            geometry::Geometry,
+            scene::{Entity, Scene},
+            terrain::{Heightfield, Terrain},
+            vegetation::{ScatterKind, ScatterLayer},
+        };
+        use glam::Vec2;
+        let field = Heightfield::from_fn(
+            [33, 17],
+            Vec2::new(32.0, 16.0),
+            Vec2::new(-16.0, -8.0),
+            |p| p.x * 0.02,
+        );
+        let mut terrain = Terrain::new(field, 16, 1, 1);
+        terrain
+            .vegetation
+            .scatter
+            .push(ScatterLayer::new("Bush", ScatterKind::Bush));
+        let mut scene = Scene::empty();
+        scene.terrain = Some(std::sync::Arc::new(terrain));
+        let mut entity = Entity {
+            id: 1,
+            ..Default::default()
+        };
+        entity.transform.position = Vec3::new(5.0, 1.3, 0.0);
+        entity
+            .components
+            .insert("character_controller".into(), serde_json::json!({}));
+        scene.entities.push(entity);
+        let mut sim = crate::physics::world::Sim::build(&scene, &Geometry::new(), &mut Vec::new());
+        let mut input = Input::default();
+        for tick in 0..90 {
+            if tick == 30 {
+                input.held.insert("w".into());
+            }
+            sim.update(&mut scene, &input, STEP, &mut Vec::new());
+        }
+        let player = &sim.characters[0];
+        assert!(player.grounded);
+        assert!((player.feet().y - 0.12).abs() < 0.03, "{:?}", player.feet());
+        assert!(
+            (player.position.z + 2.4).abs() < 0.1,
+            "{:?}",
+            player.position
+        );
     }
 }

@@ -68,6 +68,7 @@ pub struct Sim {
     _tears: Receiver<rp::SoftBodyTearEvent>,
     accumulator: f32,
     signature: Vec<Signature>,
+    terrain: Option<std::sync::Arc<crate::terrain::Terrain>>,
     pub interactors: Vec<(Vec3, f32)>,
     /// Steps taken by the last update, and their total wall time.
     pub last_steps: u32,
@@ -96,12 +97,30 @@ impl Sim {
             _tears: tears,
             accumulator: 0.0,
             signature: signature(scene),
+            terrain: scene.terrain.clone(),
             interactors: Vec::new(),
             last_steps: 0,
             last_step_seconds: 0.0,
         };
         sim.add_bodies(scene, log);
         sim.add_colliders(scene, geometry, log);
+        if let Some(terrain) = &sim.terrain {
+            // Rapier stores Z rows in column-major order, the engine stores X first.
+            let field = &terrain.field;
+            let [width, depth] = field.resolution;
+            let heights =
+                rapier3d::parry::utils::Array2::from_fn(depth as usize, width as usize, |z, x| {
+                    field.heights[z * width as usize + x]
+                });
+            let center = field.origin + field.size * 0.5;
+            let ground = rp::ColliderBuilder::heightfield_with_flags(
+                heights,
+                rp::Vector::new(field.size.x, 1.0, field.size.y),
+                rp::HeightFieldFlags::FIX_INTERNAL_EDGES,
+            )
+            .translation(rp::Vector::new(center.x, 0.0, center.y));
+            sim.world.colliders.insert(ground);
+        }
         sim.distribute_mass(scene);
         sim.add_joints(scene, log);
         sim.links.sort_by_key(|link| link.depth);
@@ -372,6 +391,11 @@ impl Sim {
 
     /// Whether the physics components changed since the world was built.
     pub fn is_stale(&self, scene: &Scene) -> bool {
+        if self.terrain.as_ref().map(std::sync::Arc::as_ptr)
+            != scene.terrain.as_ref().map(std::sync::Arc::as_ptr)
+        {
+            return true;
+        }
         let mut stored = self.signature.iter();
         for entity in scene
             .entities
@@ -535,7 +559,21 @@ impl Sim {
                     .set_next_kinematic_position(pose(position, rotation));
             }
             for character in &mut self.characters {
-                character::step(&mut self.world, character, STEP, GRAVITY);
+                let feet = character.feet();
+                let bushes = self.terrain.as_ref().map_or(0.0, |terrain| {
+                    if (terrain.height(feet.x, feet.z) - feet.y).abs() > 0.6 {
+                        return 0.0;
+                    }
+                    // The standard bush layer plants 0.06 instances per square metre.
+                    let density = terrain.vegetation.density_at(
+                        terrain,
+                        feet.x,
+                        feet.z,
+                        crate::vegetation::ScatterKind::Bush,
+                    );
+                    (density / 0.06).clamp(0.0, 1.0)
+                });
+                character::step(&mut self.world, character, STEP, GRAVITY, bushes);
             }
             for link in &mut self.links {
                 link.prev = link.curr;

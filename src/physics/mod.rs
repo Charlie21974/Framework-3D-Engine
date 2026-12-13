@@ -76,9 +76,9 @@ impl System for Physics {
         }
         sim.handle_requests(frame.scene, frame.requests);
         sim.update(frame.scene, frame.input, frame.dt, frame.events);
-        if let Some(player) = sim.characters.first() {
+        if let Some(player) = sim.characters.first_mut() {
             let (_, _, position) = convert::world_parts(frame.scene, player.entity);
-            *frame.camera = player.camera(&sim.world, position);
+            *frame.camera = player.camera(&sim.world, position, frame.dt);
         }
         if !sim.interactors.is_empty() || self.published {
             self.published = !sim.interactors.is_empty();
