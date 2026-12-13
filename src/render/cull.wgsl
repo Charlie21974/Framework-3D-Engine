@@ -9,12 +9,13 @@ struct Params {
     info: vec4u,
     screen: vec4u,
 }
-struct Instance { words: array<u32, 31> }
+// Mirrors `Instance` in render.rs; word 30 is the selection flag (f32), word 31 motion.
+struct Instance { words: array<u32, 32> }
 struct Input {
     center: vec3f, batch: u32,
     extent: vec3f, id: u32,
     thresholds: vec3f, levels: u32,
-    data: Instance, selected: u32,
+    data: Instance,
 }
 struct Draw {
     indices: u32, count: atomic<u32>, first: u32, base: i32, offset: u32,
@@ -94,7 +95,7 @@ fn classify(i: u32, late: bool) {
     let radius = length(e);
     let nearest = distance(c, p.eye_scale.xyz) - radius;
     let pixels = select(1e30, radius * p.eye_scale.w / max(nearest, 0.00001), nearest > 0 && p.eye_scale.w > 0);
-    let selected = objects[i].selected != 0u;
+    let selected = bitcast<f32>(objects[i].data.words[30]) != 0.0;
     let culling = (p.info.w & 1u) != 0u;
     var level = 0u;
     let id = objects[i].id;

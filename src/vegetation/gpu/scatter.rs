@@ -5,7 +5,7 @@ use crate::vegetation::{VegetationSettings, noise::hash};
 use std::collections::HashMap;
 
 const MODEL: &str = include_str!("../model.wgsl");
-pub(super) const INSTANCE_STRIDE: u64 = 64;
+pub(super) const INSTANCE_STRIDE: u64 = 80;
 pub(super) fn forward_source() -> String {
     format!(
         "{WIND_WGSL}\n{TERRAIN_WGSL}\n{COMMON_WGSL}\n{}\n{MODEL}\n{}",

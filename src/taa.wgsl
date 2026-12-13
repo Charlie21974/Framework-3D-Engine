@@ -23,6 +23,8 @@ fn clip_at(pixel: vec2f) -> vec4f {
     return vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), textureLoad(depth, vec2i(pixel), 0), 1);
 }
 
+// Camera reprojection, blended additively onto the object motion the forward pass wrote
+// (scene.wgsl `object_motion`). Their sum is the full per-pixel velocity.
 @fragment
 fn motion(@builtin(position) p: vec4f) -> @location(0) vec2f {
     if camera.valid == 0u { return vec2f(0); }

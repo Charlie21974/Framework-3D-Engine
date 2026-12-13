@@ -879,11 +879,12 @@ impl Pipelines {
                         module: &sky,
                         entry_point: Some("sky_fs"),
                         compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: color_format,
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
+                        // The sky has no object motion; leave the velocity target alone.
+                        targets: &{
+                            let mut targets = crate::render::forward_targets(samples, false);
+                            targets[0].as_mut().unwrap().format = color_format;
+                            targets
+                        },
                     }),
                     multiview: None,
                     cache: None,

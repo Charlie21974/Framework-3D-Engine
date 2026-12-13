@@ -25,13 +25,16 @@ struct Frame {
     shadow_range: vec4<f32>,
     // xy: render size, zw: reciprocal size.
     screen: vec4<f32>,
-    // x: screen-space lighting texture valid, y: HDRI intensity relative to the sun, z: material time in seconds.
+    // x: screen-space lighting texture valid, y: HDRI intensity relative to the sun, z: material time in seconds,
+    // w: object motion enabled (valid temporal history).
     effects: vec4<f32>,
     // rgb: sun color before intensity, w: ambient source (0 procedural, 1 HDRI, 2 sky module).
     sun_color: vec4<f32>,
     // Ambient irradiance / pi as order-2 spherical harmonics (rgb per coefficient).
     ambient_sh: array<vec4<f32>, 9>,
     cloud_shadow_map: vec4<f32>,
+    // Unjittered view projection of the previous frame.
+    previous_view_projection: mat4x4<f32>,
 };
 
 struct Vertex {
@@ -47,6 +50,9 @@ struct Vertex {
     @location(9) color_metallic: vec4<f32>,
     @location(10) roughness_selected: vec2<f32>,
     @location(11) uv: vec2<f32>,
+    // 1 + first vec4 of the instance's record in `motion`, or 0 for a static instance.
+    @location(12) motion: u32,
+    @builtin(vertex_index) index: u32,
 };
 
 struct Surface {
@@ -56,6 +62,8 @@ struct Surface {
     @location(2) @interpolate(flat) color_metallic: vec4<f32>,
     @location(3) @interpolate(flat) roughness_selected: vec2<f32>,
     @location(4) uv: vec2<f32>,
+    // Previous-frame clip position, w = 0 without object motion.
+    @location(7) previous: vec4<f32>,
     // Graph local varyings
 };
 
@@ -70,6 +78,9 @@ struct Sky {
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
+// Previous transforms of moving instances (render/motion.rs): per record three model rows,
+// then x = bits of 1 + the first vec4 of the previous skinned vertices (two vec4 each), or 0.
+@group(0) @binding(1) var<storage, read> motion: array<vec4<f32>>;
 @group(1) @binding(0) var shadow_map: texture_depth_2d_array;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
 @group(1) @binding(2) var shadow_points: sampler;
@@ -93,6 +104,36 @@ fn world_position(input: Vertex) -> vec4<f32> {
     return model * vec4<f32>(input.position, 1.0);
 }
 
+// Where this vertex was last frame, in the previous camera's clip space.
+fn previous_clip(input: Vertex) -> vec4<f32> {
+    if input.motion == 0u || frame.effects.w < 0.5 {
+        return vec4<f32>(0.0);
+    }
+    let record = input.motion - 1u;
+    let skin = bitcast<u32>(motion[record + 3u].x);
+    var local = vec4<f32>(input.position, 1.0);
+    if skin != 0u {
+        local = vec4<f32>(motion[skin - 1u + 2u * input.index].xyz, 1.0);
+    }
+    let world = vec3<f32>(dot(motion[record], local), dot(motion[record + 1u], local),
+        dot(motion[record + 2u], local));
+    return frame.previous_view_projection * vec4<f32>(world, 1.0);
+}
+
+// Object motion in render pixels (previous minus current, +Y down) for the velocity target.
+// Both points use the previous camera, so the TAA motion pass can add camera motion.
+fn object_motion(previous: vec4<f32>, position: vec3<f32>) -> vec2<f32> {
+    if previous.w <= 1.0e-6 {
+        return vec2<f32>(0.0);
+    }
+    let current = frame.previous_view_projection * vec4<f32>(position, 1.0);
+    if current.w <= 1.0e-6 {
+        return vec2<f32>(0.0);
+    }
+    let delta = (previous.xy / previous.w - current.xy / current.w) * vec2<f32>(0.5, -0.5);
+    return clamp(delta * frame.screen.xy, vec2<f32>(-16000.0), vec2<f32>(16000.0));
+}
+
 @vertex
 fn mesh_vs(input: Vertex) -> Surface {
     let world = world_position(input);
@@ -104,6 +145,7 @@ fn mesh_vs(input: Vertex) -> Surface {
         input.color_metallic,
         input.roughness_selected,
         input.uv,
+        previous_clip(input),
         // Graph local values
     );
 }
@@ -416,8 +458,7 @@ fn indirect_light(
         + specular * specular_sky * specular_occlusion;
 }
 
-@fragment
-fn mesh_fs(input: Surface) -> @location(0) vec4<f32> {
+fn shade_mesh(input: Surface) -> vec4<f32> {
     let geometry_normal = normalize(input.normal);
     let surface = fetch_surface(input, geometry_normal);
     let normal_sample = surface.normal_sample;
@@ -507,6 +548,22 @@ fn mesh_fs(input: Surface) -> @location(0) vec4<f32> {
     }
     let shaded = mix(haze, direct + indirect + surface.emissive, transmission) + selection;
     return vec4<f32>(clamp(shaded, vec3<f32>(0.0), vec3<f32>(256.0)), 1.0);
+}
+
+// Multisampled forward passes have no velocity target.
+@fragment
+fn mesh_fs(input: Surface) -> @location(0) vec4<f32> {
+    return shade_mesh(input);
+}
+
+struct Shaded {
+    @location(0) color: vec4<f32>,
+    @location(1) motion: vec2<f32>,
+};
+
+@fragment
+fn mesh_motion_fs(input: Surface) -> Shaded {
+    return Shaded(shade_mesh(input), object_motion(input.previous, input.position));
 }
 
 @vertex

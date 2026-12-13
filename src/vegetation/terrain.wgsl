@@ -25,7 +25,7 @@ struct Vegetation {
     // Sample counts xz and world size xz.
     terrain_size: vec4<f32>,
     wind: vec4<f32>,
-    // Turbulence, time, unused, unused.
+    // Turbulence, time, time of the previous frame (motion vectors), unused.
     wind_ext: vec4<f32>,
     // Tile grid origin xz, tile size, tiles along x.
     grass_tile: vec4<f32>,

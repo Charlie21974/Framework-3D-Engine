@@ -326,6 +326,7 @@ impl Host<'_> {
                 &shader,
                 &forward,
                 ["mesh_vs", "mesh_fs"],
+                Some("mesh_motion_fs"),
                 &MESH_BUFFERS,
                 samples,
             ),
