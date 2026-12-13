@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     animation::{
-        locomotion::Input,
+        locomotion::{Facing, Input},
         pose::Skeleton,
         system::{ANIMATOR, Animation, Preview, SharedOutput},
     },
@@ -621,6 +621,30 @@ impl AnimationPanel {
                     "Applies to a model that also has a Character Controller. Empty overrides \
                      use the automatic match.",
                 );
+                let current = locomotion_str(animator, &["facing"]).to_owned();
+                let mut facing = Facing::ALL
+                    .iter()
+                    .find(|(f, _)| serde_json::to_value(f).ok().and_then(|v| v.as_str().map(str::to_owned)).as_deref() == Some(current.as_str()))
+                    .map_or(Facing::Auto, |(f, _)| *f);
+                let label = Facing::ALL.iter().find(|(f, _)| *f == facing).map_or("Auto", |(_, l)| *l);
+                let before = facing;
+                egui::ComboBox::from_label("Model facing")
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        for (value, text) in Facing::ALL {
+                            ui.selectable_value(&mut facing, value, text);
+                        }
+                    })
+                    .response
+                    .on_hover_text("If the character walks backwards (looks the wrong way while moving), switch between Faces forward and Faces backward.");
+                if facing != before {
+                    set_locomotion_field(
+                        animator,
+                        &["facing"],
+                        (facing != Facing::Auto).then(|| serde_json::to_value(facing).unwrap()),
+                    );
+                    changed = true;
+                }
                 let mut enabled = locomotion_bool(animator, "enabled");
                 if ui.checkbox(&mut enabled, "Automatic locomotion").changed() {
                     set_locomotion_field(

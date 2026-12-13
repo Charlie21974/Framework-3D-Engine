@@ -16,10 +16,32 @@ pub struct LegNames {
     foot: String,
 }
 
+/// Which way the model's rest pose faces. The controller moves toward local -Z.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Facing {
+    /// Detect from the feet: toes pointing +Z turn the pose 180 degrees.
+    #[default]
+    Auto,
+    /// The model already faces -Z (movement direction): no turn.
+    Forward,
+    /// The model faces +Z: turn the pose 180 degrees.
+    Backward,
+}
+
+impl Facing {
+    pub const ALL: [(Self, &'static str); 3] = [
+        (Self::Auto, "Auto"),
+        (Self::Forward, "Faces forward"),
+        (Self::Backward, "Faces backward (turn 180°)"),
+    ];
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     enabled: bool,
+    facing: Facing,
     idle: String,
     walk: String,
     run: String,
@@ -37,6 +59,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             enabled: true,
+            facing: Facing::Auto,
             ik: true,
             // UAL1 Standard RM: root displacement per complete gait cycle.
             walk_stride: 1.3,
@@ -173,7 +196,11 @@ impl Locomotion {
             idle_time: 0.0,
             air_time: 0.0,
             grounded: true,
-            turn_around: faces_positive_z(&model.skeleton),
+            turn_around: match c.facing {
+                Facing::Auto => faces_positive_z(&model.skeleton),
+                Facing::Forward => false,
+                Facing::Backward => true,
+            },
             rig: if c.ik {
                 Rig::new(&model.skeleton, c)
             } else {
