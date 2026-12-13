@@ -82,3 +82,14 @@ Save format 2 contains a version 1 physics snapshot. The previous experimental r
 Each physics body has one record keyed by entity ID. It stores the world pose, linear and angular velocity, sleep state and interpolation data. Characters also preserve movement, grounding, jump timers, view direction and camera follow state. Loading restores matching transforms and script fields and rebuilds the physics world once from the current scene. It applies the snapshot without simulating earlier frames or invoking script hooks. The paired animation system stays registered. Save size depends on entity count and script data, independent of play duration.
 
 Keep scene names and entity IDs stable between releases. A different scene name or unsupported save version fails before applying the save. Removed IDs are ignored. New entities retain their current scene values and receive fresh physics state. A changed body type also starts with fresh physics state. Contact caches and animation playback time are outside the physics snapshot.
+
+## Export wizard
+
+File → Export Game… opens a modal wizard (`src/ui/export_wizard.rs`) that drives `spawn_export`.
+
+1. **Game**: name (same rules as the exporter), version, start scene, optional additional scenes found under the project folder, windowed size or fullscreen, and graphics preset.
+2. **Destination**: pick a folder. The game is written to `<folder>/<game name>`. The output folder must not exist, because the exporter never overwrites or merges, and it cannot be inside the project folder. Files are staged in a sibling temporary folder and moved into place only after every write succeeds.
+3. **Review**: a summary of every choice. If an included scene has unsaved changes, the button reads "Save and Export" and saves first. An untitled scene must be saved into the project folder before the wizard continues. If the save is cancelled, nothing is exported.
+4. **Export**: a progress bar with the current file. The exporter has no cancel support, so there is no cancel button. The result page shows file count, total size, the output path with a copy button and every warning. A failure shows the error with Retry.
+
+The last name, version and folder are remembered per project for the current session.

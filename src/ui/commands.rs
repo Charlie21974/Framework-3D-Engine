@@ -30,6 +30,7 @@ pub mod id {
     pub const OPEN: &str = "file.open";
     pub const SAVE: &str = "file.save";
     pub const SAVE_AS: &str = "file.save_as";
+    pub const EXPORT: &str = "file.export";
     pub const IMPORT: &str = "file.import";
     pub const DEMO: &str = "file.demo";
     pub const SHOWCASE: &str = "file.showcase";
@@ -300,6 +301,15 @@ fn builtin() -> Vec<Command> {
             &[Shortcut::ctrl_shift(Key::S)],
             Do::Action(Action::SaveAs),
             Always,
+        )
+        .global(),
+        c(
+            id::EXPORT,
+            "File",
+            "Export Game…",
+            &[Shortcut::ctrl_shift(Key::E)],
+            Do::Action(Action::Export),
+            Structural,
         )
         .global(),
         c(
