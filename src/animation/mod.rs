@@ -7,5 +7,6 @@ pub mod controller;
 pub mod gltf;
 pub mod locomotion;
 pub mod pose;
+mod retarget;
 pub mod skinning;
 pub mod system;

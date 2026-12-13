@@ -45,6 +45,14 @@ pub fn markers_path(model: &Path) -> PathBuf {
 }
 
 pub fn load(path: &Path) -> Result<CharacterModel, String> {
+    load_model(path, true)
+}
+
+pub(super) fn load_library(path: &Path) -> Result<CharacterModel, String> {
+    load_model(path, false)
+}
+
+fn load_model(path: &Path, include_meshes: bool) -> Result<CharacterModel, String> {
     let fail = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let gltf::Gltf { document, blob } = gltf::Gltf::open(path).map_err(|e| fail(&e))?;
     let buffers = gltf::import_buffers(&document, path.parent(), blob).map_err(|e| fail(&e))?;
@@ -94,7 +102,9 @@ pub fn load(path: &Path) -> Result<CharacterModel, String> {
             parent,
             rest,
         });
-        order.push(node.clone());
+        if include_meshes {
+            order.push(node.clone());
+        }
         let children: Vec<_> = node.children().collect();
         stack.extend(children.into_iter().rev().map(|child| (child, Some(index))));
     }

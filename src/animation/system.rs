@@ -44,6 +44,8 @@ pub const DEFAULT_MODEL: &str = "assets/characters/quaternius-robot/RobotExpress
 pub struct Animator {
     /// A .glb or .gltf file, absolute or relative to the working folder or the engine folder.
     pub model: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub libraries: Vec<String>,
     pub clip: String,
     #[serde(skip_serializing_if = "Config::is_default")]
     pub locomotion: Config,
@@ -58,6 +60,7 @@ impl Default for Animator {
     fn default() -> Self {
         Self {
             model: DEFAULT_MODEL.into(),
+            libraries: Vec::new(),
             clip: String::new(),
             locomotion: Config::default(),
             controller: ControllerDef::default(),
@@ -76,6 +79,9 @@ impl Animator {
             return Err("speed must be finite and nonnegative".into());
         }
         self.controller.validate()?;
+        if self.libraries.iter().any(|path| path.trim().is_empty()) {
+            return Err("animation library paths must not be empty".into());
+        }
         self.locomotion.validate()?;
         for (name, value) in &self.parameters {
             if !self.controller.parameters.contains_key(name) {
@@ -398,7 +404,9 @@ impl<'a> Job<'a> {
 /// Runs every `animator` component while playing.
 #[derive(Default)]
 pub struct Animation {
-    cache: HashMap<PathBuf, Arc<CharacterModel>>,
+    pub project_root: Option<crate::scripting::ScriptRoot>,
+    cache: HashMap<(PathBuf, Vec<PathBuf>), Arc<CharacterModel>>,
+    pub(super) libraries: HashMap<PathBuf, CharacterModel>,
     instances: BTreeMap<u32, Instance>,
     output: SharedOutput,
     #[cfg(test)]
@@ -411,13 +419,55 @@ impl Animation {
         self.output.clone()
     }
 
-    fn model(&mut self, path: &str) -> Result<Arc<CharacterModel>, String> {
-        let path = resolve_model(path);
-        if let Some(model) = self.cache.get(&path) {
+    fn resolve(&self, path: &str, model_dir: Option<&Path>) -> PathBuf {
+        let file = Path::new(path);
+        if file.is_absolute() {
+            return file.to_owned();
+        }
+        if let Some(root) = &self.project_root {
+            let candidate = root.get().join(file);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        if let Some(dir) = model_dir {
+            let candidate = dir.join(file);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        let candidate = resolve_model(path);
+        if !candidate.is_file()
+            && let Some(library) = crate::library::installed()
+        {
+            return library.path(path);
+        }
+        candidate
+    }
+
+    pub(super) fn model(&mut self, animator: &Animator) -> Result<Arc<CharacterModel>, String> {
+        let path = self.resolve(&animator.model, None);
+        let libraries: Vec<_> = animator
+            .libraries
+            .iter()
+            .map(|name| self.resolve(name, path.parent()))
+            .collect();
+        let key = (path, libraries);
+        if let Some(model) = self.cache.get(&key) {
             return Ok(Arc::clone(model));
         }
-        let model = Arc::new(gltf::load(&path)?);
-        self.cache.insert(path, Arc::clone(&model));
+        let mut model = gltf::load(&key.0)?;
+        for path in &key.1 {
+            let source = match self.libraries.entry(path.clone()) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(gltf::load_library(path)?)
+                }
+            };
+            super::retarget::append(&mut model, source);
+        }
+        let model = Arc::new(model);
+        self.cache.insert(key, Arc::clone(&model));
         Ok(model)
     }
 }
@@ -446,6 +496,7 @@ impl System for Animation {
         self.instances.clear();
         *self.output.borrow_mut() = Some(Vec::new());
         self.cache.clear();
+        self.libraries.clear();
         let animated: Vec<_> = frame
             .scene
             .entities
@@ -458,7 +509,7 @@ impl System for Animation {
             .collect();
         for (id, name, data) in animated {
             let built = data.and_then(Animator::checked).and_then(|animator| {
-                let model = self.model(&animator.model)?;
+                let model = self.model(&animator)?;
                 let parts = bind_parts(frame, id, &model)?;
                 let mut controller = Controller::new(model, &animator.controller)?;
                 if !animator.clip.is_empty() {
@@ -507,6 +558,7 @@ impl System for Animation {
         self.instances.clear();
         *self.output.borrow_mut() = Some(Vec::new());
         self.cache.clear();
+        self.libraries.clear();
     }
 }
 
@@ -626,6 +678,13 @@ mod tests {
 
     #[test]
     fn the_default_animator_is_valid_and_bad_data_is_rejected() {
+        assert!(animator_default().get("libraries").is_none());
+        let paths = json!({"libraries":["first.glb","second.gltf"]});
+        let data = Animator::deserialize(&paths).unwrap();
+        assert_eq!(
+            serde_json::to_value(data).unwrap()["libraries"],
+            paths["libraries"]
+        );
         assert!(animator_default().get("locomotion").is_none());
         let configured = Animator::deserialize(json!({"locomotion":{"run":"Dash"}})).unwrap();
         assert_eq!(
@@ -643,6 +702,7 @@ mod tests {
         assert!(components::validate(&entity).is_ok());
         for bad in [
             json!({"model": ""}),
+            json!({"libraries":[" "]}),
             json!({"speed": "fast"}),
             json!({"locomotion":{"walk_stride":0.0}}),
             json!({"parameters": {"nope": 1.0}}),
