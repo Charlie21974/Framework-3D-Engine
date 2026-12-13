@@ -113,6 +113,11 @@ fn registry_workflow() {
     ctx.live = true;
     ctx.capture = Some(&mut capture);
     call!("graphics_set",{"shadows":false,"aa":"Off"});
+    call!("graphics_set",{"upscaler":"FsrBalanced","fsr_sharpness":0.25});
+    assert_eq!(
+        call!("graphics_get", {})["settings"]["upscaler"],
+        "FsrBalanced"
+    );
     assert_eq!(call!("graphics_get", {})["settings"]["shadows"], false);
     reject!("play_start",{"seconds":1});
     assert_eq!(

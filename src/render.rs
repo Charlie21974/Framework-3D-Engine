@@ -12,6 +12,7 @@ mod cull;
 mod graph;
 mod skinned;
 mod taa;
+mod upscale;
 
 use crate::{
     ao::{ScreenFrame, ScreenSpace},
@@ -19,7 +20,7 @@ use crate::{
     environment::Environment,
     geometry::{Geometry, Mesh, MeshKind},
     gpu_timer::{GpuTimer, render_stamp},
-    graphics::{AmbientOcclusion, RenderStats, Settings, ShadowFilter},
+    graphics::{AmbientOcclusion, RenderStats, Settings, ShadowFilter, Upscaler},
     lod::{self, LodChain, MAX_LEVELS},
     postfx::{DISPLAY_FORMAT, PostFrame, PostProcess},
     scene::Scene,
@@ -215,6 +216,7 @@ struct Pipelines {
 
 struct Targets {
     size: [u32; 2],
+    output: [u32; 2],
     samples: u32,
     hdr: wgpu::TextureView,
     display: wgpu::TextureView,
@@ -429,6 +431,8 @@ pub struct Renderer {
     screen_space: ScreenSpace,
     post: PostProcess,
     temporal: taa::Temporal,
+    reconstruction: upscale::Reconstruction,
+    capture_mode: Option<Upscaler>,
     meshes: Vec<GpuMesh>,
     mesh_indices: HashMap<MeshKind, usize>,
     skinned: HashMap<u32, usize>,
@@ -730,6 +734,8 @@ impl Renderer {
             screen_space,
             post,
             temporal,
+            reconstruction: Default::default(),
+            capture_mode: upscale::Reconstruction::capture_mode(),
             meshes,
             mesh_indices,
             skinned: HashMap::new(),
@@ -867,7 +873,7 @@ impl Renderer {
             .as_ref()
             .ok_or("The viewport has not been rendered yet.")?;
         let texture = targets.display.texture();
-        let [width, height] = targets.size;
+        let [width, height] = targets.output;
         let unpadded = width * 4;
         let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -926,8 +932,14 @@ impl Renderer {
     }
 
     pub fn render(&mut self, mut view: View<'_>) -> egui::TextureId {
+        if let Some(mode) = self.capture_mode {
+            view.settings.upscaler = mode;
+        }
         if self.temporal.debug == taa::DebugView::Fxaa {
             view.settings.aa = crate::graphics::AntiAliasing::Fxaa;
+        } else if self.temporal.debug == taa::DebugView::Motion {
+            // The debug shader loads velocity at display pixel coordinates.
+            view.settings.upscaler = Upscaler::Off;
         }
         self.surfaces
             .poll(&self.state.device, &self.state.queue, |old, new| {
@@ -950,7 +962,13 @@ impl Renderer {
         } else {
             1
         };
-        let resized = self.resize(view.size, sample_count);
+        let output = if settings.upscaler == Upscaler::Off {
+            view.size
+        } else {
+            view.native_size
+        };
+        view.size = settings.upscaler.render_size(view.size);
+        let resized = self.resize(view.size, output, sample_count);
         let size = self.targets.as_ref().expect("viewport targets").size;
 
         let camera = CameraFrustum::from_view_projection(view.view_projection);
@@ -1059,12 +1077,20 @@ impl Renderer {
                 self.lighting_dirty = true;
             }
             let hdr = self.temporal.output().unwrap_or(&targets.hdr);
+            let (hdr, changed) = self.reconstruction.prepare(
+                &self.state.device,
+                &self.state.queue,
+                &settings,
+                hdr,
+                targets.output,
+                resized || frame.source_changed,
+            );
             self.post.prepare_targets(
                 &self.state.device,
                 hdr,
-                size,
+                targets.output,
                 settings.bloom_mips,
-                resized || frame.source_changed,
+                changed,
             );
         }
 
@@ -1233,7 +1259,7 @@ impl Renderer {
         }
         let targets = self.targets.as_ref().expect("viewport targets");
         let fxaa = settings.aa.fxaa() || (settings.aa.msaa() && sample_count == 1);
-        let scale = size[1] as f32 / view.native_size[1].max(1) as f32;
+        let scale = targets.output[1] as f32 / view.native_size[1].max(1) as f32;
         let sharpen = (1.0 - scale).clamp(0.0, 0.5) * 0.29;
         self.post.prepare(
             queue,
@@ -1442,6 +1468,7 @@ impl Renderer {
         self.temporal
             .encode(&mut encoder, &mut stamps, &targets.display);
         if self.temporal.debug != taa::DebugView::Motion {
+            self.reconstruction.encode(&mut encoder, &mut stamps);
             self.post
                 .encode(&mut encoder, &mut stamps, &targets.display);
         }
@@ -1491,15 +1518,14 @@ impl Renderer {
     }
 
     /// Returns whether the size-dependent targets were recreated.
-    fn resize(&mut self, size: [u32; 2], samples: u32) -> bool {
+    fn resize(&mut self, size: [u32; 2], output: [u32; 2], samples: u32) -> bool {
         let device = &self.state.device;
         let max_side = device.limits().max_texture_dimension_2d;
         let size = size.map(|side| side.clamp(1, max_side));
-        if self
-            .targets
-            .as_ref()
-            .is_some_and(|targets| targets.size == size && targets.samples == samples)
-        {
+        let output = output.map(|side| side.clamp(1, max_side));
+        if self.targets.as_ref().is_some_and(|targets| {
+            targets.size == size && targets.output == output && targets.samples == samples
+        }) {
             return false;
         }
 
@@ -1522,7 +1548,7 @@ impl Renderer {
         let display = attachment(
             device,
             "Viewport display color",
-            size,
+            output,
             DISPLAY_FORMAT,
             1,
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
@@ -1559,6 +1585,7 @@ impl Renderer {
         };
         self.targets = Some(Targets {
             size,
+            output,
             samples,
             hdr,
             display,
@@ -2236,6 +2263,38 @@ fn color_pipeline(
                 blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
+        }),
+        multiview: None,
+        cache: None,
+    })
+}
+
+fn fullscreen_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    entry: &'static str,
+    formats: &[wgpu::TextureFormat],
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("fullscreen"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &formats
+                .iter()
+                .map(|&format| Some(format.into()))
+                .collect::<Vec<_>>(),
         }),
         multiview: None,
         cache: None,

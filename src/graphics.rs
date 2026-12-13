@@ -1,6 +1,39 @@
 use eframe::egui::{self, RichText, Ui};
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Upscaler {
+    #[default]
+    Off,
+    FsrNativeAa,
+    FsrQuality,
+    FsrBalanced,
+    FsrPerformance,
+}
+
+impl Upscaler {
+    const MODES: [(Self, &'static str); 5] = [
+        (Self::Off, "Off"),
+        (Self::FsrNativeAa, "FSR 1 Native AA"),
+        (Self::FsrQuality, "FSR 1 Quality"),
+        (Self::FsrBalanced, "FSR 1 Balanced"),
+        (Self::FsrPerformance, "FSR 1 Performance"),
+    ];
+
+    pub fn ratio(self) -> f64 {
+        match self {
+            Self::Off | Self::FsrNativeAa => 1.0,
+            Self::FsrQuality => 1.5,
+            Self::FsrBalanced => 1.7,
+            Self::FsrPerformance => 2.0,
+        }
+    }
+
+    pub fn render_size(self, scaled: [u32; 2]) -> [u32; 2] {
+        scaled.map(|n| ((f64::from(n) / self.ratio()).round() as u32).max(1))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AntiAliasing {
     Off,
@@ -118,6 +151,8 @@ pub struct Settings {
     /// The tier last applied. Individual fields may have been overridden since.
     pub quality: Quality,
     pub aa: AntiAliasing,
+    pub upscaler: Upscaler,
+    pub fsr_sharpness: f32,
     pub shadows: bool,
     pub shadow_size: u32,
     pub shadow_softness: f32,
@@ -151,6 +186,8 @@ impl Settings {
         let mut settings = Self {
             quality,
             aa: AntiAliasing::Taa,
+            upscaler: Upscaler::Off,
+            fsr_sharpness: 0.5,
             shadows: true,
             shadow_size: 2048,
             shadow_softness: 1.65,
@@ -290,6 +327,16 @@ pub fn settings_ui(ui: &mut Ui, graphics: &mut Settings, gpu_timing: bool) {
 }
 
 fn advanced_ui(ui: &mut Ui, graphics: &mut Settings) {
+    ui.label(RichText::new("Upscaling").strong());
+    ui.horizontal_wrapped(|ui| {
+        for (mode, label) in Upscaler::MODES {
+            ui.selectable_value(&mut graphics.upscaler, mode, label);
+        }
+    });
+    if graphics.upscaler != Upscaler::Off {
+        ui.add(egui::Slider::new(&mut graphics.fsr_sharpness, 0.0..=1.0).text("FSR sharpness"));
+    }
+    ui.separator();
     ui.label(RichText::new("Anti-aliasing").strong());
     ui.horizontal_wrapped(|ui| {
         for aa in [
@@ -389,6 +436,27 @@ mod tests {
         assert!(low.shadow_cascades < tiers[4].shadow_cascades);
         // Cinematic traces the most AO samples at half resolution; it matched full resolution in captures.
         assert_eq!(tiers[4].ao, AmbientOcclusion::Half);
+    }
+
+    #[test]
+    fn upscaler_sizes_and_preferences() {
+        use Upscaler::*;
+        let modes = [Off, FsrNativeAa, FsrQuality, FsrBalanced, FsrPerformance];
+        assert_eq!(modes.map(Upscaler::ratio), [1.0, 1.0, 1.5, 1.7, 2.0]);
+        assert_eq!(FsrQuality.render_size([1920, 1080]), [1280, 720]);
+        assert_eq!(FsrBalanced.render_size([1920, 1080]), [1129, 635]);
+        assert_eq!(FsrPerformance.render_size([961, 0]), [481, 1]);
+        assert_eq!(FsrNativeAa.render_size([1, 7]), [1, 7]);
+        let mut old: Settings = serde_json::from_str(r#"{"resolution":0.75}"#).unwrap();
+        assert_eq!((old.upscaler, old.fsr_sharpness), (Off, 0.5));
+        old.upscaler = FsrQuality;
+        old.fsr_sharpness = 0.25;
+        for tier in Quality::ALL {
+            assert_eq!(Settings::preset(tier).upscaler, Off);
+            old.apply(tier);
+            assert_eq!((old.upscaler, old.fsr_sharpness), (FsrQuality, 0.25));
+            assert_eq!(old.tier(), Some(tier));
+        }
     }
 
     #[test]
